@@ -33,6 +33,7 @@
 #include <libintl.h>
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -58,27 +59,38 @@ std::string baseName(const std::string &path)
     return pos == std::string::npos ? path : path.substr(pos + 1);
 }
 
+std::string strfmt(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    gchar *buf = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    std::string out = buf ? buf : "";
+    g_free(buf);
+    return out;
+}
+
 std::string formatBytes(double bytes)
 {
     if (bytes < 1024)
         return std::to_string(static_cast<long long>(bytes));
     if (bytes < 1024 * 1024)
-        return g_strdup_printf("%.1f", bytes / 1024.0);
+        return strfmt("%.1f", bytes / 1024.0);
     if (bytes < 1024.0 * 1024.0 * 1024.0)
-        return g_strdup_printf("%.1f", bytes / 1024.0 / 1024.0);
-    return g_strdup_printf("%.1f", bytes / 1024.0 / 1024.0 / 1024.0);
+        return strfmt("%.1f", bytes / 1024.0 / 1024.0);
+    return strfmt("%.1f", bytes / 1024.0 / 1024.0 / 1024.0);
 }
 
 std::string formatSize(double bytes)
 {
     const double kb = 1024.0, mb = kb * 1024.0, gb = mb * 1024.0;
     if (bytes >= gb)
-        return g_strdup_printf("%.2f GB", bytes / gb);
+        return strfmt("%.2f GB", bytes / gb);
     if (bytes >= mb)
-        return g_strdup_printf("%.2f MB", bytes / mb);
+        return strfmt("%.2f MB", bytes / mb);
     if (bytes >= kb)
-        return g_strdup_printf("%.2f KB", bytes / kb);
-    return g_strdup_printf("%.0f Bytes", bytes);
+        return strfmt("%.2f KB", bytes / kb);
+    return strfmt("%.0f Bytes", bytes);
 }
 
 } // namespace
@@ -182,9 +194,8 @@ GtkWidget *section_label(const char *text)
     GtkWidget *label = gtk_label_new(nullptr);
     gtk_label_set_xalign(GTK_LABEL(label), 0.0);
     gchar *escaped = g_markup_escape_text(_(text), -1);
-    gchar *markup = g_strdup_printf("<b>%s</b>", escaped);
-    gtk_label_set_markup(GTK_LABEL(label), markup);
-    g_free(markup);
+    const std::string markup = strfmt("<b>%s</b>", escaped);
+    gtk_label_set_markup(GTK_LABEL(label), markup.c_str());
     g_free(escaped);
     return label;
 }
@@ -249,21 +260,16 @@ Releases::Release *currentRelease(AppWindow *app)
     return app->releases.selected();
 }
 
-int restoreableIndex(AppWindow *app, const std::string &identifier)
-{
-    std::vector<Drives::Drive *> list = app->drives.restoreableDrives();
-    for (size_t i = 0; i < list.size(); ++i)
-        if (list[i]->identifier == identifier)
-            return static_cast<int>(i);
-    return -1;
-}
-
 Drives::Drive *currentRestoreDrive(AppWindow *app)
 {
+    // Resolve the tracked identifier first so RESTORING/RESTORED/RESTORE_ERROR
+    // drives stay selected after they leave the restoreable list.
+    if (!app->restoreDriveId.empty()) {
+        Drives::Drive *tracked = app->drives.findByIdentifier(app->restoreDriveId);
+        if (tracked && (tracked->restoreStatus == Drives::CONTAINS_LIVE || tracked->restoreStatus == Drives::RESTORING || tracked->restoreStatus == Drives::RESTORED || tracked->restoreStatus == Drives::RESTORE_ERROR))
+            return tracked;
+    }
     std::vector<Drives::Drive *> list = app->drives.restoreableDrives();
-    for (auto *d : list)
-        if (d->identifier == app->restoreDriveId)
-            return d;
     if (!list.empty()) {
         app->restoreDriveId = list[0]->identifier;
         return list[0];
@@ -305,6 +311,11 @@ void on_confirm_response(GtkDialog *dialog, int response, gpointer userData)
     delete ctx;
 }
 
+void on_error_response(GtkDialog *dialog, int, gpointer)
+{
+    ui_window_destroy(GTK_WINDOW(dialog));
+}
+
 void show_confirm(AppWindow *app, const std::string &title, const std::string &body, const std::string &acceptLabel, const std::string &cancelLabel, std::function<void()> onAccept)
 {
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(app->window), static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "%s", title.c_str());
@@ -316,10 +327,22 @@ void show_confirm(AppWindow *app, const std::string &title, const std::string &b
     gtk_window_present(GTK_WINDOW(dialog));
 }
 
-void start_flash(AppWindow *app)
+void start_flash(AppWindow *app, const std::string &confirmedDriveId)
 {
     AppWindow *a = app;
-    Drives::Drive *drive = a->drives.selected();
+    Drives::Drive *drive = nullptr;
+    if (!confirmedDriveId.empty()) {
+        drive = a->drives.findByIdentifier(confirmedDriveId);
+        if (!drive) {
+            GtkWidget *errDialog =
+                gtk_message_dialog_new(GTK_WINDOW(a->window), static_cast<GtkDialogFlags>(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT), GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, "%s", _("The selected drive is no longer connected."));
+            gtk_window_present(GTK_WINDOW(errDialog));
+            g_signal_connect(errDialog, "response", G_CALLBACK(on_error_response), nullptr);
+            refresh_all(a);
+            return;
+        }
+    }
+
     Releases::Variant *variant = currentVariant(a);
     if (!variant)
         return;
@@ -343,7 +366,10 @@ void start_flash(AppWindow *app)
 void show_device_warning(AppWindow *app)
 {
     Drives::Drive *drive = app->drives.selected();
-    const std::string sizeText = drive ? formatSize(static_cast<double>(drive->size)) : "0 Bytes";
+    if (!drive)
+        return;
+    const std::string confirmedId = drive->identifier;
+    const std::string sizeText = formatSize(static_cast<double>(drive->size));
     const std::string body = std::string(_("The entire device (all of ")) + sizeText + _(") will be erased and the selected image will be written to it. Do you want to continue?");
 
     Releases::Variant *variant = currentVariant(app);
@@ -355,8 +381,8 @@ void show_device_warning(AppWindow *app)
     else
         accept = _("Download & Flash");
 
-    show_confirm(app, _("Erase confirmation"), body, accept, _("Cancel"), [app]() {
-        start_flash(app);
+    show_confirm(app, _("Erase confirmation"), body, accept, _("Cancel"), [app, confirmedId]() {
+        start_flash(app, confirmedId);
     });
 }
 
@@ -598,19 +624,20 @@ struct FileDialogCtx {
 void on_file_response(GtkNativeDialog *native, int response, gpointer userData)
 {
     auto *ctx = static_cast<FileDialogCtx *>(userData);
+    AppWindow *app = ctx->app;
     if (response == GTK_RESPONSE_ACCEPT) {
         GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(native));
         if (file) {
             gchar *path = g_file_get_path(file);
             if (path)
-                ctx->app->releases.selectLocalFile(path);
+                app->releases.selectLocalFile(path);
             g_free(path);
             g_object_unref(file);
         }
     }
     g_object_unref(ctx->native);
     delete ctx;
-    refresh_all(ctx->app);
+    refresh_all(app);
 }
 
 void on_select_file_clicked(GtkButton *, AppWindow *app)
@@ -920,12 +947,16 @@ void refresh_drive(AppWindow *app)
                 gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app->comboVersion), v.name.c_str());
             if (r->selectedVersion >= static_cast<int>(r->versions.size()))
                 r->selectedVersion = 0;
-            // Skip a prerelease newest version when a final one exists.
-            if (r->versions.size() > 1 && r->selectedVersion == 0 && r->versions[0].status != "" && r->versions[0].status != "final") {
-                for (size_t i = 1; i < r->versions.size(); ++i) {
-                    if (r->versions[i].status.empty() || r->versions[i].status == "final") {
-                        r->selectedVersion = static_cast<int>(i);
-                        break;
+            // Skip a prerelease newest version when a final one exists, but
+            // only for the initial default so the user can still pick it.
+            if (!r->versionDefaultApplied) {
+                r->versionDefaultApplied = true;
+                if (r->versions.size() > 1 && r->selectedVersion == 0 && r->versions[0].status != "" && r->versions[0].status != "final") {
+                    for (size_t i = 1; i < r->versions.size(); ++i) {
+                        if (r->versions[i].status.empty() || r->versions[i].status == "final") {
+                            r->selectedVersion = static_cast<int>(i);
+                            break;
+                        }
                     }
                 }
             }
@@ -993,17 +1024,17 @@ void refresh_download(AppWindow *app)
     std::string heading;
     const Releases::Status status = variant->status;
     if (status == Releases::FINISHED)
-        heading = g_strdup_printf(_("%s Successfully Written"), fileLabel.c_str());
+        heading = strfmt(_("%s Successfully Written"), fileLabel.c_str());
     else if (status == Releases::WRITING)
-        heading = g_strdup_printf(_("Writing %s"), fileLabel.c_str());
+        heading = strfmt(_("Writing %s"), fileLabel.c_str());
     else if (status == Releases::DOWNLOADING)
-        heading = g_strdup_printf(_("Downloading %s"), fileLabel.c_str());
+        heading = strfmt(_("Downloading %s"), fileLabel.c_str());
     else if (status == Releases::PREPARING)
-        heading = g_strdup_printf(_("Preparing %s"), fileLabel.c_str());
+        heading = strfmt(_("Preparing %s"), fileLabel.c_str());
     else if (status == Releases::READY)
-        heading = g_strdup_printf(_("Ready to write %s"), fileLabel.c_str());
+        heading = strfmt(_("Ready to write %s"), fileLabel.c_str());
     else if (status == Releases::FAILED_DOWNLOAD)
-        heading = g_strdup_printf(_("Failed to download %s"), fileLabel.c_str());
+        heading = strfmt(_("Failed to download %s"), fileLabel.c_str());
     else
         heading = app->releases.statusString(variant);
 
@@ -1019,13 +1050,13 @@ void refresh_download(AppWindow *app)
             leftStr = " (" + std::to_string(static_cast<long long>(left));
             rightStr = std::string(" ") + _("B left)");
         } else if (left < 1024.0 * 1024.0) {
-            leftStr = g_strdup_printf(" (%.1f", left / 1024.0);
+            leftStr = strfmt(" (%.1f", left / 1024.0);
             rightStr = std::string(" ") + _("KB left)");
         } else if (left < 1024.0 * 1024.0 * 1024.0) {
-            leftStr = g_strdup_printf(" (%.1f", left / 1024.0 / 1024.0);
+            leftStr = strfmt(" (%.1f", left / 1024.0 / 1024.0);
             rightStr = std::string(" ") + _("MB left)");
         } else {
-            leftStr = g_strdup_printf(" (%.1f", left / 1024.0 / 1024.0 / 1024.0);
+            leftStr = strfmt(" (%.1f", left / 1024.0 / 1024.0 / 1024.0);
             rightStr = std::string(" ") + _("GB left)");
         }
     }
@@ -1055,7 +1086,7 @@ void refresh_download(AppWindow *app)
     if (status == Releases::DOWNLOADING || status == Releases::DOWNLOAD_VERIFYING)
         lines.push_back(_("Downloads are saved to the downloads folder."));
     if (!app->drives.drives.empty() && (status == Releases::FAILED || status == Releases::FAILED_VERIFICATION || status == Releases::READY))
-        lines.push_back(g_strdup_printf(_("By writing, you will lose all of the data on %s."), drive ? drive->name.c_str() : ""));
+        lines.push_back(strfmt(_("By writing, you will lose all of the data on %s."), drive ? drive->name.c_str() : ""));
     if (status == Releases::READY && app->drives.drives.empty())
         lines.push_back(_("Please insert an USB drive."));
     if (status == Releases::WRITE_VERIFYING || status == Releases::WRITING)
@@ -1063,9 +1094,9 @@ void refresh_download(AppWindow *app)
     if (app->releases.selected() && app->releases.selected()->isLocal)
         lines.push_back(std::string(_("Selected: ")) + fileLabel);
     if (drive && !drive->isBusy() && drive->size > 160ULL * 1024 * 1024 * 1024 && status != Releases::WRITING && status != Releases::WRITE_VERIFYING && status != Releases::FINISHED)
-        lines.push_back(g_strdup_printf(_("The selected drive's size is %s. It's possible you have selected an external drive by accident!"), app->drives.readableSize(drive->size).c_str()));
+        lines.push_back(strfmt(_("The selected drive's size is %s. It's possible you have selected an external drive by accident!"), app->drives.readableSize(drive->size).c_str()));
     if (status == Releases::FINISHED)
-        lines.push_back(g_strdup_printf(_("Restart and boot from %s to start using %s."), drive ? drive->name.c_str() : "N/A", fileLabel.c_str()));
+        lines.push_back(strfmt(_("Restart and boot from %s to start using %s."), drive ? drive->name.c_str() : "N/A", fileLabel.c_str()));
     if (!variant->errorString.empty())
         lines.push_back(variant->errorString);
 
@@ -1077,7 +1108,9 @@ void refresh_download(AppWindow *app)
     }
     gtk_label_set_text(GTK_LABEL(app->dlInfo), info.c_str());
 
-    if (status == Releases::FINISHED && app->eraseVariant && !app->erasedThisRun) {
+    // Only "downloaded" workflows may delete the image; never touch a local
+    // file the user picked.
+    if (status == Releases::FINISHED && app->eraseVariant && !app->erasedThisRun && app->mainSelect != SELECT_WRITE) {
         app->erasedThisRun = true;
         if (variant->iso.empty() || g_file_test(variant->iso.c_str(), G_FILE_TEST_EXISTS))
             app->releases.erase(variant);
@@ -1089,8 +1122,6 @@ void refresh_download(AppWindow *app)
 void refresh_restore(AppWindow *app)
 {
     std::vector<Drives::Drive *> list = app->drives.restoreableDrives();
-    if (restoreableIndex(app, app->restoreDriveId) < 0 && !list.empty())
-        app->restoreDriveId = list[0]->identifier;
     Drives::Drive *selected = currentRestoreDrive(app);
 
     set_visible(app->rsSelectBox, list.size() > 1);
@@ -1212,8 +1243,10 @@ void refresh_all(AppWindow *app)
 
 void set_page(AppWindow *app, int page)
 {
-    // When leaving a restore state, clear the tracked restore drive if it is
-    // no longer restoreable.
+    // Returning to the main page starts a fresh workflow; drop the
+    // download-delete setting so it cannot follow the user to a local image.
+    if (page == PAGE_MAIN)
+        app->eraseVariant = false;
     app->page = page;
     static const char *names[] = {"main", "version", "drive", "download", "restore"};
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack), names[page]);

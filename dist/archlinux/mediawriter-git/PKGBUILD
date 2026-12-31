@@ -22,10 +22,12 @@ makedepends=(
   'git'
   'pkgconf'
   'gettext'
+  'python'
 )
 optdepends=(
   'polkit: Authorization for writing to disks'
   'udisks2: Disk Management Service for disk installation'
+  'glib-networking: TLS backend for HTTPS image downloads'
 )
 provides=("${_pkgname}")
 conflicts=("${_pkgname}")

@@ -50,21 +50,26 @@ target_link_libraries(mediawriter PRIVATE
 )
 
 # Build gettext .mo files from the existing .po translations so the GTK UI
-# gets the same translations the Qt frontend had.
+# gets the same translations the Qt frontend had. The Qt catalogs carry
+# msgctxt (e.g. "CancelDialog|Cancel") while the GTK code uses plain
+# gettext(), so strip_contexts.py generates a context-free copy first.
 find_program(MSGFMT msgfmt)
-if(MSGFMT)
+find_package(Python3 COMPONENTS Interpreter)
+if(MSGFMT AND Python3_Interpreter_FOUND)
     file(GLOB MW_PO_FILES ${CMAKE_SOURCE_DIR}/po/mediawriter_*.po)
     set(MW_MO_FILES)
     foreach(po ${MW_PO_FILES})
         get_filename_component(po_name ${po} NAME_WE)
         string(REPLACE "mediawriter_" "" lang ${po_name})
         string(REPLACE "-" "_" lang ${lang})
+        set(plain_po ${CMAKE_CURRENT_BINARY_DIR}/locale/${lang}/mediawriter-plain.po)
         set(mo_file ${CMAKE_CURRENT_BINARY_DIR}/locale/${lang}/LC_MESSAGES/mediawriter.mo)
         add_custom_command(
             OUTPUT ${mo_file}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/locale/${lang}/LC_MESSAGES
-            COMMAND ${MSGFMT} -o ${mo_file} ${po}
-            DEPENDS ${po}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/po/strip_contexts.py ${po} ${plain_po}
+            COMMAND ${MSGFMT} -o ${mo_file} ${plain_po}
+            DEPENDS ${po} ${CMAKE_SOURCE_DIR}/po/strip_contexts.py
         )
         list(APPEND MW_MO_FILES ${mo_file})
     endforeach()

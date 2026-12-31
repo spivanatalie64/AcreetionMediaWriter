@@ -12,7 +12,8 @@ Build-Depends: cmake (>= 3.17),
                libglib2.0-dev,
                itstool,
                intltool,
-               gettext
+               gettext,
+               python3
 Standards-Version: 4.7.0
 Homepage: https://github.com/spivanatalie64/AcreetionMediaWriter
 Rules-Requires-Root: no
@@ -26,7 +27,8 @@ Depends: ${shlibs:Depends},
          libjson-glib-1.0-0,
          hicolor-icon-theme
 Recommends: polkit,
-            udisks2
+            udisks2,
+            glib-networking
 Description: AcreetionOS Media Writer - Write AcreetionOS images to portable drives
  A tool to create a bootable live USB drive with an edition of AcreetionOS.
  It can automatically download the required image and write it to a USB

@@ -236,6 +236,10 @@ int runWriteJob(const char *whatIn, const char *where)
 {
     std::string what(whatIn);
 
+    // Unmount any mounted filesystems before opening the raw device, so
+    // cached writes cannot race with the image data.
+    udisksUnmountDrivePartitions(where);
+
     GError *err = nullptr;
     int fd = udisksOpenDevice(where, &err);
     if (fd < 0) {
@@ -250,6 +254,9 @@ int runWriteJob(const char *whatIn, const char *where)
         // wait for the finished file, same as the old Qt helper did.
         while (!g_file_test(finalPath.c_str(), G_FILE_TEST_EXISTS)) {
             if (!g_file_test(what.c_str(), G_FILE_TEST_EXISTS)) {
+                // The rename may have landed between the two checks.
+                if (g_file_test(finalPath.c_str(), G_FILE_TEST_EXISTS))
+                    break;
                 helperErr("Downloaded image disappeared before writing started\n");
                 close(fd);
                 return 4;

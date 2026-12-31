@@ -484,7 +484,8 @@ bool Drive::ventoyInstall(ReleaseVariant *data, const QString &partitionMode)
 
 void Drive::onVentoyReadyRead()
 {
-    if (!m_process) return;
+    if (!m_process)
+        return;
 
     while (m_process->bytesAvailable() > 0) {
         const QString line = m_process->readLine().trimmed();
@@ -502,7 +503,8 @@ void Drive::onVentoyReadyRead()
         } else {
             bool ok;
             const qint64 bytes = line.toLongLong(&ok);
-            if (ok) m_progress->setValue(bytes);
+            if (ok)
+                m_progress->setValue(bytes);
         }
     }
 }

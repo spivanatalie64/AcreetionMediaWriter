@@ -276,10 +276,11 @@ bool runCommand(const std::vector<std::string> &args, std::string *stdoutOut, bo
     gint status = 0;
     GError *err = nullptr;
     GSpawnFlags flags = static_cast<GSpawnFlags>(G_SPAWN_SEARCH_PATH | G_SPAWN_DEFAULT);
-    if (!inheritOutput && stdoutOut)
+    // Only discard stdout when it is neither captured nor inherited.
+    if (!inheritOutput && !stdoutOut)
         flags = static_cast<GSpawnFlags>(flags | G_SPAWN_STDOUT_TO_DEV_NULL);
 
-    const gboolean ok = g_spawn_sync(nullptr, argv.data(), nullptr, flags, nullptr, nullptr, (inheritOutput || !stdoutOut) ? nullptr : &outBuf, nullptr, &status, &err);
+    const gboolean ok = g_spawn_sync(nullptr, argv.data(), nullptr, flags, nullptr, nullptr, stdoutOut ? &outBuf : nullptr, nullptr, &status, &err);
     bool success = false;
     if (!ok) {
         helperErr("Failed to run %s: %s\n", args.front().c_str(), err ? err->message : "unknown error");

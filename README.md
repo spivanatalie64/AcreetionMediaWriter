@@ -80,7 +80,7 @@ On Linux the app is a native GTK frontend (GTK3 by default, matching Cinnamon; p
 
 | Platform | Dependencies |
 |----------|-------------|
-| Linux    | build: `gtk3`, `libsoup3`, `json-glib`, `xz`, `pkg-config`, `gettext`; runtime: `udisks2`, `polkit` |
+| Linux    | build: `gtk3`, `libsoup3`, `json-glib`, `xz`, `pkg-config`, `gettext`, `python`; runtime: `udisks2`, `polkit`, `glib-networking` (TLS for HTTPS downloads) |
 | Windows  | Qt 6, `xz-libs` |
 | macOS    | Qt 6, `xz-libs` |
 
@@ -94,6 +94,8 @@ cmake --build .
 ```
 
 The main binary `mediawriter` will be installed to `$PREFIX/bin` and the helper binary to `$PREFIX/libexec/mediawriter/helper`. The GTK UI picks up the active Cinnamon/GTK3 (or GTK4) theme automatically, including Flatpak `GTK_THEME` overrides and the settings portal colour scheme.
+
+The AppImage does not bundle the GIO TLS module (`libgiognutls.so`), so hosts without `glib-networking` installed will not be able to download images over HTTPS (the built-in release list still loads). Install `glib-networking` on such systems, or use a distro package instead.
 
 ### Windows
 

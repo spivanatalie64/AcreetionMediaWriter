@@ -65,10 +65,13 @@ public:
         std::string kind;
         GSubprocess *proc = nullptr;
         GDataInputStream *out = nullptr;
+        GDataInputStream *errOut = nullptr;
         GCancellable *cancel = nullptr;
         Releases::Variant *variant = nullptr;
+        std::string stderrText;
         int refCount = 1;
-        bool eof = false;
+        bool outEof = false;
+        bool errEof = false;
         bool exited = false;
         bool finished = false;
         bool cancelled = false;
@@ -83,6 +86,8 @@ public:
             if (--refCount == 0) {
                 if (out)
                     g_object_unref(out);
+                if (errOut)
+                    g_object_unref(errOut);
                 if (proc)
                     g_object_unref(proc);
                 if (cancel)
@@ -127,6 +132,7 @@ private:
     void scheduleRefresh();
     void startHelper(Drive *drive, const std::vector<std::string> &args, const std::string &kind, Releases::Variant *variant, bool ventoy);
     void readNextLine(HelperProc *hp);
+    void readNextErrLine(HelperProc *hp);
     void handleLine(HelperProc *hp, const std::string &line);
     void onProcessExited(HelperProc *hp, bool exited, int status);
     void finishProc(HelperProc *hp, const std::string &error);
@@ -135,4 +141,5 @@ private:
     static gboolean onRefreshTimeout(gpointer userData);
     static void onWaitReady(GObject *source, GAsyncResult *res, gpointer userData);
     static void onReadReady(GObject *source, GAsyncResult *res, gpointer userData);
+    static void onErrReady(GObject *source, GAsyncResult *res, gpointer userData);
 };

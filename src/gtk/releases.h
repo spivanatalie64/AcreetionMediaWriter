@@ -22,6 +22,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -70,7 +71,9 @@ public:
         int number = 0;
         std::string name;
         std::string status;
-        std::vector<Variant> variants;
+        // deque: appending an architecture during a manifest update must not
+        // invalidate Variant pointers held by active downloads/writes.
+        std::deque<Variant> variants;
         int selectedVariant = 0;
 
         Variant *selectedVariantPtr();
@@ -89,6 +92,7 @@ public:
         std::string icon;
         std::vector<Version> versions;
         int selectedVersion = 0;
+        bool versionDefaultApplied = false;
 
         Version *selectedVersionPtr();
         std::string sourceString() const;

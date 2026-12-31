@@ -31,7 +31,7 @@
 #include <cstring>
 
 #ifndef LIBEXECDIR
-#define LIBEXECDIR "/usr/libexec"
+#define LIBEXECDIR "/usr/libexec/mediawriter"
 #endif
 
 namespace
@@ -100,6 +100,16 @@ std::string dictBytesAsString(GVariant *dict, const char *key)
     std::string out(data ? data : "", len);
     g_variant_unref(v);
     return out;
+}
+
+std::string trimWhitespace(const std::string &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && g_ascii_isspace(s[a]))
+        ++a;
+    while (b > a && g_ascii_isspace(s[b - 1]))
+        --b;
+    return s.substr(a, b - a);
 }
 
 bool isPartitionPath(const std::string &path)
@@ -206,7 +216,9 @@ std::string Drives::helperPath()
             std::string(dir) + "/../helper/linux/helper",
             std::string(dir) + "/helper",
             std::string(dir) + "/../helper/helper",
-            std::string(LIBEXECDIR) + "/mediawriter/helper",
+            // LIBEXECDIR is already the mediawriter directory
+            // (${CMAKE_INSTALL_FULL_LIBEXECDIR}/mediawriter).
+            std::string(LIBEXECDIR) + "/helper",
             "/usr/libexec/mediawriter/helper",
             "/usr/lib/mediawriter/helper",
         };
@@ -519,7 +531,7 @@ void Drives::startHelper(Drive *drive, const std::vector<std::string> &args, con
         argv.push_back(a.c_str());
     argv.push_back(nullptr);
 
-    GSubprocess *proc = g_subprocess_newv(argv.data(), static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE), &err);
+    GSubprocess *proc = g_subprocess_newv(argv.data(), static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE), &err);
     if (!proc) {
         const std::string message = err ? err->message : "Failed to start helper";
         g_clear_error(&err);
@@ -541,6 +553,7 @@ void Drives::startHelper(Drive *drive, const std::vector<std::string> &args, con
     hp->proc = proc;
     hp->cancel = g_cancellable_new();
     hp->out = g_data_input_stream_new(g_subprocess_get_stdout_pipe(proc));
+    hp->errOut = g_data_input_stream_new(g_subprocess_get_stderr_pipe(proc));
     hp->variant = variant;
 
     active[hp->identifier] = hp;
@@ -550,8 +563,10 @@ void Drives::startHelper(Drive *drive, const std::vector<std::string> &args, con
     drive->progress = 0;
     drive->progressTo = (kind == "restore") ? 100.0 : static_cast<double>(variant ? variant->size : 0);
 
-    hp->ref(); // read callback ownership
+    hp->ref(); // stdout read callback ownership
     readNextLine(hp);
+    hp->ref(); // stderr read callback ownership
+    readNextErrLine(hp);
     hp->ref(); // wait callback ownership
     g_subprocess_wait_async(proc, hp->cancel, &Drives::onWaitReady, hp);
     (void)ventoy;
@@ -560,6 +575,11 @@ void Drives::startHelper(Drive *drive, const std::vector<std::string> &args, con
 void Drives::readNextLine(HelperProc *hp)
 {
     g_data_input_stream_read_line_async(hp->out, G_PRIORITY_DEFAULT, hp->cancel, &Drives::onReadReady, hp);
+}
+
+void Drives::readNextErrLine(HelperProc *hp)
+{
+    g_data_input_stream_read_line_async(hp->errOut, G_PRIORITY_DEFAULT, hp->cancel, &Drives::onErrReady, hp);
 }
 
 void Drives::onReadReady(GObject *source, GAsyncResult *res, gpointer userData)
@@ -572,12 +592,35 @@ void Drives::onReadReady(GObject *source, GAsyncResult *res, gpointer userData)
         hp->self->handleLine(hp, std::string(line, len));
         g_free(line);
         g_clear_error(&err);
+        hp->ref(); // replacement read callback ownership
         hp->self->readNextLine(hp);
     } else {
-        hp->eof = true;
+        hp->outEof = true;
         g_clear_error(&err);
-        if (hp->exited)
-            hp->self->finishProc(hp, "");
+        if (hp->exited && hp->errEof)
+            hp->self->finishProc(hp, trimWhitespace(hp->stderrText));
+    }
+    hp->unref();
+}
+
+void Drives::onErrReady(GObject *source, GAsyncResult *res, gpointer userData)
+{
+    auto *hp = static_cast<HelperProc *>(userData);
+    GError *err = nullptr;
+    gsize len = 0;
+    gchar *line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source), res, &len, &err);
+    if (line) {
+        hp->stderrText += std::string(line, len);
+        hp->stderrText += "\n";
+        g_free(line);
+        g_clear_error(&err);
+        hp->ref(); // replacement read callback ownership
+        hp->self->readNextErrLine(hp);
+    } else {
+        hp->errEof = true;
+        g_clear_error(&err);
+        if (hp->exited && hp->outEof)
+            hp->self->finishProc(hp, trimWhitespace(hp->stderrText));
     }
     hp->unref();
 }
@@ -597,8 +640,8 @@ void Drives::onWaitReady(GObject *source, GAsyncResult *res, gpointer userData)
     }
     hp->exitCode = status;
     g_clear_error(&err);
-    if (hp->eof)
-        hp->self->finishProc(hp, "");
+    if (hp->outEof && hp->errEof)
+        hp->self->finishProc(hp, trimWhitespace(hp->stderrText));
     hp->unref();
 }
 

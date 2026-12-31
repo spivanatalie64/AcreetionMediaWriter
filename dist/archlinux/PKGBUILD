@@ -23,10 +23,12 @@ makedepends=(
   'ninja'
   'pkgconf'
   'gettext'
+  'python'
 )
 optdepends=(
   'polkit: Authorization for writing to disks'
   'udisks2: Disk Management Service for disk installation'
+  'glib-networking: TLS backend for HTTPS image downloads'
   'ventoy-bin: Install Ventoy bootable USB tool'
 )
 source=("git+https://github.com/spivanatalie64/AcreetionMediaWriter.git")

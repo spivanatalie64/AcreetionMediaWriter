@@ -16,7 +16,7 @@ jobs:
       - name: Install build dependencies (GTK3 frontend)
         run: |
           sudo apt update
-          sudo apt install -y cmake ninja-build pkg-config gettext \
+          sudo apt install -y cmake ninja-build pkg-config gettext python3 \
             libgtk-3-dev libsoup-3.0-dev libjson-glib-dev liblzma-dev
 
       - name: Build
@@ -195,7 +195,7 @@ jobs:
 
           mkdir -p dist/win/plugins
           curl -L -o NScurl.zip "https://github.com/negrutiu/nsis-nscurl/releases/download/v25.11.11.274/NScurl.zip"
-          unzip -o NScurl.zip -d NScurl_temp
+          powershell -Command "Expand-Archive -Path NScurl.zip -DestinationPath NScurl_temp -Force"
           cp NScurl_temp/Plugins/x86-unicode/NScurl.dll "dist/win/plugins/"
           rm -rf NScurl.zip NScurl_temp
 

@@ -44,6 +44,7 @@ cp -a \${RPM_STAGING}/* %{buildroot}/
 %{_datadir}/metainfo/org.acreetionos.MediaWriter.metainfo.xml
 %{_datadir}/icons/hicolor/*/apps/org.acreetionos.MediaWriter.png
 %{_datadir}/polkit-1/actions/org.acreetionos.MediaWriter.policy
+%{_datadir}/locale/*/LC_MESSAGES/mediawriter.mo
 RPMSEC
 
 RPM_STAGING="$STAGING" rpmbuild -bb ~/rpmbuild/SPECS/acreetionos-mediawriter.spec

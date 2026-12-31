@@ -138,6 +138,12 @@ struct Releases::Impl {
     int64_t dlTotal = 0;
     bool dlCancelled = false;
     bool verifyCancelled = false;
+    guint64 dlGen = 0;
+
+    struct DlCallbackCtx {
+        Impl *impl = nullptr;
+        guint64 gen = 0;
+    };
 
     void fetchPage(const std::string &url, std::function<void(bool, const std::string &)> cb);
     void cleanupDownload();
@@ -379,17 +385,40 @@ void Releases::addUrl(const std::string &release, int versionNumber, const std::
             break;
         }
     }
+    auto setVersionName = [](Version &v, const std::string &st) {
+        const std::string s = lower(st);
+        if (s == "alpha")
+            v.name = std::to_string(v.number) + " Alpha";
+        else if (s == "beta")
+            v.name = std::to_string(v.number) + " Beta";
+        else if (s == "rc" || s == "candidate")
+            v.name = std::to_string(v.number) + " Release Candidate";
+        else
+            v.name = std::to_string(v.number);
+    };
+    if (ver && !status.empty()) {
+        // Same precedence as the Qt model: FINAL beats RC beats BETA beats
+        // ALPHA. Promotion updates the name; a downgrade is ignored.
+        auto rank = [](const std::string &s) {
+            const std::string l = lower(s);
+            if (l == "alpha")
+                return 3;
+            if (l == "beta")
+                return 2;
+            if (l == "rc" || l == "candidate")
+                return 1;
+            return 0;
+        };
+        if (rank(status) <= rank(ver->status)) {
+            ver->status = lower(status);
+            setVersionName(*ver, ver->status);
+        }
+    }
     if (!ver) {
         Version v;
         v.number = versionNumber;
-        const std::string st = lower(status);
-        v.status = st;
-        if (st == "alpha")
-            v.name = std::to_string(versionNumber) + " Alpha";
-        else if (st == "beta")
-            v.name = std::to_string(versionNumber) + " Beta";
-        else
-            v.name = std::to_string(versionNumber);
+        v.status = lower(status);
+        setVersionName(v, v.status);
         // Newest version first, same as the Qt model.
         auto pos = std::find_if(r->versions.begin(), r->versions.end(), [&](const Version &x) {
             return x.number < versionNumber;
@@ -859,6 +888,16 @@ void Releases::Impl::cleanupDownload()
 void Releases::cancelDownload()
 {
     d->verifyCancelled = true;
+    d->dlGen++; // invalidate any pending send/read callbacks from this op
+    Variant *v = d->dlVariant;
+    if (v && (v->status == DOWNLOADING || v->status == DOWNLOAD_VERIFYING)) {
+        // Leave a resumable state (the .part file stays) instead of leaving
+        // the variant stuck in an active status.
+        v->status = PREPARING;
+        v->progressValue = 0;
+        if (changed)
+            changed();
+    }
     if (!d->dlVariant && !d->dlStream && !d->dlCancel && d->dlFd < 0)
         return;
     d->dlCancelled = true;
@@ -920,6 +959,16 @@ void Releases::download(Variant *v)
     v->progressValue = 0;
     v->progressTo = static_cast<double>(v->size);
     v->temporaryPath = finalPath + ".part";
+
+    // Create the .part path now, before any helper is pointed at it: a write
+    // can start while the download is still fetching headers.
+    {
+        int tfd = g_open(v->temporaryPath.c_str(), O_WRONLY | O_CREAT, 0644);
+        if (tfd >= 0)
+            close(tfd);
+    }
+
+    d->dlGen++;
     d->dlVariant = v;
     d->dlCancelled = false;
     d->verifyCancelled = false;
@@ -969,12 +1018,19 @@ void Releases::Impl::startDownloadRequest()
         soup_message_headers_replace(soup_message_get_request_headers(dlMsg), "Range", range.c_str());
     }
 
-    soup_session_send_async(session, dlMsg, G_PRIORITY_DEFAULT, dlCancel, sendReadyCb, this);
+    auto *ctx = new DlCallbackCtx{this, dlGen};
+    soup_session_send_async(session, dlMsg, G_PRIORITY_DEFAULT, dlCancel, sendReadyCb, ctx);
 }
 
 void Releases::Impl::sendReadyCb(GObject *, GAsyncResult *res, gpointer data)
 {
-    static_cast<Impl *>(data)->onSendReady(res);
+    auto *ctx = static_cast<DlCallbackCtx *>(data);
+    Impl *impl = ctx->impl;
+    const guint64 gen = ctx->gen;
+    delete ctx;
+    if (gen != impl->dlGen)
+        return; // stale callback from a cancelled/replaced download
+    impl->onSendReady(res);
 }
 
 void Releases::Impl::onSendReady(GAsyncResult *res)
@@ -992,13 +1048,52 @@ void Releases::Impl::onSendReady(GAsyncResult *res)
         cleanupDownload();
         return;
     }
-    dlStream = stream;
 
     const guint status = soup_message_get_status(dlMsg);
+    if (status == 416 && dlOffset > 0) {
+        // The server rejected our Range. If the temporary file is already the
+        // full image, verify it; otherwise discard it and restart cleanly.
+        g_object_unref(stream);
+        gint64 total = -1;
+        SoupMessageHeaders *headers = soup_message_get_response_headers(dlMsg);
+        const char *cr = soup_message_headers_get_one(headers, "Content-Range");
+        if (cr) {
+            const char *slash = strchr(cr, '/');
+            if (slash && strcmp(slash + 1, "*") != 0)
+                total = g_ascii_strtoll(slash + 1, nullptr, 10);
+        }
+        if (total > 0 && total == dlOffset) {
+            if (dlMsg) {
+                g_object_unref(dlMsg);
+                dlMsg = nullptr;
+            }
+            finishDownload();
+            return;
+        }
+        g_unlink(dlVariant->temporaryPath.c_str());
+        dlOffset = 0;
+        if (dlHash) {
+            g_checksum_free(dlHash);
+            dlHash = g_checksum_new(G_CHECKSUM_SHA256);
+        }
+        if (dlMsg) {
+            g_object_unref(dlMsg);
+            dlMsg = nullptr;
+        }
+        if (dlCancel) {
+            g_object_unref(dlCancel);
+            dlCancel = nullptr;
+        }
+        dlCancel = g_cancellable_new();
+        startDownloadRequest();
+        return;
+    }
     if (status >= 400) {
+        g_object_unref(stream);
         failDownload("HTTP " + std::to_string(status));
         return;
     }
+    dlStream = stream;
 
     if (dlOffset > 0 && status != 206) {
         // Server ignored Range; restart from the beginning.
@@ -1036,12 +1131,19 @@ void Releases::Impl::startReadLoop()
 {
     if (!dlStream)
         return;
-    g_input_stream_read_bytes_async(dlStream, 65536, G_PRIORITY_DEFAULT, dlCancel, readReadyCb, this);
+    auto *ctx = new DlCallbackCtx{this, dlGen};
+    g_input_stream_read_bytes_async(dlStream, 65536, G_PRIORITY_DEFAULT, dlCancel, readReadyCb, ctx);
 }
 
 void Releases::Impl::readReadyCb(GObject *source, GAsyncResult *res, gpointer data)
 {
-    static_cast<Impl *>(data)->onRead(source, res);
+    auto *ctx = static_cast<DlCallbackCtx *>(data);
+    Impl *impl = ctx->impl;
+    const guint64 gen = ctx->gen;
+    delete ctx;
+    if (gen != impl->dlGen)
+        return;
+    impl->onRead(source, res);
 }
 
 void Releases::Impl::onRead(GObject *source, GAsyncResult *res)

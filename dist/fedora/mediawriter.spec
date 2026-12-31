@@ -11,6 +11,7 @@ Obsoletes:      liveusb-creator <= 3.95.4-2
 
 BuildRequires:  gcc-c++
 BuildRequires:  gettext
+BuildRequires:  python3
 BuildRequires:  cmake
 BuildRequires:  make
 BuildRequires:  libappstream-glib

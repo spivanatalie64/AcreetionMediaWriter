@@ -28,6 +28,7 @@
 #include <locale.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -50,9 +51,9 @@ void printHelp()
     std::printf("  --help                    Show this help\n");
 }
 
-bool parseOptions(int argc, char **argv, AppOptions &opts, bool &quit)
+// Returns -1 to continue, 0 for --help, 1 for an argument error.
+int parseOptions(int argc, char **argv, AppOptions &opts)
 {
-    quit = false;
     bool help = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -65,15 +66,13 @@ bool parseOptions(int argc, char **argv, AppOptions &opts, bool &quit)
         } else if (arg == "--releasesUrl") {
             if (i + 1 >= argc) {
                 printHelp();
-                quit = true;
-                return false;
+                return 1;
             }
             opts.releasesUrl = argv[++i];
         } else if (arg == "--releasesDir") {
             if (i + 1 >= argc) {
                 printHelp();
-                quit = true;
-                return false;
+                return 1;
             }
             opts.releasesDir = argv[++i];
             if (opts.releasesUrl.empty())
@@ -84,14 +83,62 @@ bool parseOptions(int argc, char **argv, AppOptions &opts, bool &quit)
     }
     if (help) {
         printHelp();
-        quit = true;
-        return false;
+        return 0;
     }
     if (opts.releasesDir.empty() || opts.releasesDir.back() != '/')
         opts.releasesDir += "/";
     if (opts.releasesUrl.empty())
         opts.releasesUrl = opts.releasesDir + "releases.json";
-    return true;
+    return -1;
+}
+
+struct LogState {
+    FILE *file = nullptr;
+    bool verbose = false;
+};
+
+LogState g_logState;
+
+void logHandler(const gchar *domain, GLogLevelFlags level, const gchar *message, gpointer)
+{
+    const char *prefix = "INFO";
+    if (level & G_LOG_LEVEL_ERROR)
+        prefix = "ERROR";
+    else if (level & G_LOG_LEVEL_CRITICAL)
+        prefix = "CRITICAL";
+    else if (level & G_LOG_LEVEL_WARNING)
+        prefix = "WARNING";
+    else if (level & G_LOG_LEVEL_DEBUG)
+        prefix = "DEBUG";
+
+    if (g_logState.file) {
+        fprintf(g_logState.file, "%s: %s%s%s\n", prefix, domain ? domain : "", domain ? ": " : "", message);
+        fflush(g_logState.file);
+    }
+    if (g_logState.verbose || !g_logState.file) {
+        if (g_logState.verbose || (level & (G_LOG_LEVEL_ERROR | G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING)))
+            fprintf(stderr, "%s: %s%s%s\n", prefix, domain ? domain : "", domain ? ": " : "", message);
+    }
+    if (level & G_LOG_FLAG_FATAL)
+        abort();
+}
+
+void setupLogging(const AppOptions &opts)
+{
+    if (!opts.logging && !opts.verbose)
+        return;
+
+    g_logState.verbose = opts.verbose;
+    if (opts.logging) {
+        const gchar *docs = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+        if (!docs || !*docs)
+            docs = g_get_home_dir();
+        const std::string path = std::string(docs ? docs : ".") + "/AcreetionOSMediaWriter.log";
+        g_logState.file = fopen(path.c_str(), "w");
+    }
+    g_log_set_handler(nullptr, static_cast<GLogLevelFlags>(G_LOG_LEVEL_MASK | G_LOG_FLAG_FATAL), logHandler, nullptr);
+    if (opts.verbose)
+        g_setenv("G_MESSAGES_DEBUG", "all", TRUE);
 }
 
 struct MainCtx {
@@ -117,10 +164,11 @@ int main(int argc, char **argv)
     textdomain("mediawriter");
 
     MainCtx ctx;
-    bool quit = false;
-    if (!parseOptions(argc, argv, ctx.options, quit)) {
-        return quit ? 0 : 1;
-    }
+    const int parseResult = parseOptions(argc, argv, ctx.options);
+    if (parseResult >= 0)
+        return parseResult;
+
+    setupLogging(ctx.options);
 
     GtkApplication *app = gtk_application_new("org.acreetionos.MediaWriter", G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(app, "activate", G_CALLBACK(onActivate), &ctx);
