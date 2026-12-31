@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Natalie <natalie@acreetionos.org>
  * Copyright (C) 2016 Martin Bříza <mbriza@redhat.com>
  *
+ *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
@@ -18,10 +19,13 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
 
-#include <QCoreApplication>
-#include <QLocale>
-#include <QTextStream>
-#include <QTranslator>
+#include <glib.h>
+#include <locale.h>
+#include <sys/prctl.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
 
 #include "restorejob.h"
 #include "ventoyinstalljob.h"
@@ -29,29 +33,24 @@
 
 int main(int argc, char *argv[])
 {
-    QCoreApplication app(argc, argv);
+    setlocale(LC_ALL, "");
 
-    QTranslator translator;
-    if (translator.load(QLocale(QLocale::system().language(), QLocale::system().script(), QLocale::system().territory()), QLatin1String(), QLatin1String(), ":/translations")) {
-        app.installTranslator(&translator);
-    }
+    // If the frontend dies (crash, kill, app exit), do not leave a root helper
+    // hanging on the device or writing in the background.
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
 
-    if (app.arguments().count() == 3 && app.arguments()[1] == "restore") {
-        new RestoreJob(app.arguments()[2]);
-    } else if (app.arguments().count() == 4 && app.arguments()[1] == "write") {
-        new WriteJob(app.arguments()[2], app.arguments()[3]);
-    } else if (app.arguments().count() == 5 && app.arguments()[1] == "ventoy-install") {
-        // Usage: helper ventoy-install <device-identifier> <image-path> <gpt|mbr>
-        // Installs Ventoy (GPT or MBR) to the device and copies the ISO
-        new VentoyInstallJob(app.arguments()[2], app.arguments()[3], app.arguments()[4] == "gpt");
-    } else if (app.arguments().count() == 4 && app.arguments()[1] == "ventoy-install") {
-        // Usage: helper ventoy-install <device-identifier> <gpt|mbr>
-        // Just installs Ventoy (GPT or MBR) without copying an ISO
-        new VentoyInstallJob(app.arguments()[2], app.arguments()[3] == "gpt");
-    } else {
-        QTextStream err(stderr);
-        err << "Helper: Wrong arguments entered";
-        return 1;
-    }
-    return app.exec();
+    if (argc == 3 && strcmp(argv[1], "restore") == 0)
+        return runRestoreJob(argv[2]);
+
+    if (argc == 4 && strcmp(argv[1], "write") == 0)
+        return runWriteJob(argv[2], argv[3]);
+
+    if (argc == 5 && strcmp(argv[1], "ventoy-install") == 0)
+        return runVentoyJob(argv[3], argv[2], strcmp(argv[4], "gpt") == 0);
+
+    if (argc == 4 && strcmp(argv[1], "ventoy-install") == 0)
+        return runVentoyJob(nullptr, argv[2], strcmp(argv[3], "gpt") == 0);
+
+    fprintf(stderr, "Helper: Wrong arguments entered\n");
+    return 1;
 }

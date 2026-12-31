@@ -13,28 +13,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install liblzma
+      - name: Install build dependencies (GTK3 frontend)
         run: |
           sudo apt update
-          sudo apt install liblzma-dev
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{env.QT_VERSION}}
-          cache: true
-          cache-key-prefix: ${{ github.job }}-qt
+          sudo apt install -y cmake ninja-build pkg-config gettext \
+            libgtk-3-dev libsoup-3.0-dev libjson-glib-dev liblzma-dev
 
       - name: Build
         run: |
-          mkdir build
-          cd build
-          cmake ..
-          make -j5
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build -j5
 
   Flatpak:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
       options: --privileged
     steps:
       - uses: actions/checkout@v6

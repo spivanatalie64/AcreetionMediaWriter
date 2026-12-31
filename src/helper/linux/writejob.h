@@ -4,6 +4,7 @@
  * Copyright (C) 2024 Jan Grulich <jgrulich@redhat.com>
  * Copyright (C) 2016 Martin Bříza <mbriza@redhat.com>
  *
+ *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
@@ -22,37 +23,11 @@
 #ifndef WRITEJOB_H
 #define WRITEJOB_H
 
-#include "job.h"
-
-#include <QFile>
-#include <QFileSystemWatcher>
-#include <QProcess>
-
 #ifndef MEDIAWRITER_LZMA_LIMIT
 // 256MB memory limit for the decompressor
 #define MEDIAWRITER_LZMA_LIMIT (1024 * 1024 * 256)
 #endif
 
-class WriteJob : public Job
-{
-    Q_OBJECT
-public:
-    explicit WriteJob(const QString &what, const QString &where);
-
-    static int staticOnMediaCheckAdvanced(void *data, long long offset, long long total);
-    int onMediaCheckAdvanced(long long offset, long long total);
-
-    bool write(int fd);
-    bool writeCompressed(int fd);
-    bool writePlain(int fd);
-    bool check(int fd);
-
-public slots:
-    void work() override;
-    void onFileChanged(const QString &path);
-
-private:
-    QFileSystemWatcher watcher{};
-};
+int runWriteJob(const char *what, const char *where);
 
 #endif // WRITEJOB_H

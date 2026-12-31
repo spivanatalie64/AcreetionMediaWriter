@@ -10,10 +10,11 @@ arch=('x86_64')
 url="https://github.com/spivanatalie64/AcreetionMediaWriter"
 license=('GPL2')
 depends=(
-  'qt6-base'
-  'qt6-declarative'
-  'qt6-svg'
+  'gtk3'
+  'libsoup3'
+  'json-glib'
   'xz'
+  'glib2'
   'glibc'
   'hicolor-icon-theme'
 )

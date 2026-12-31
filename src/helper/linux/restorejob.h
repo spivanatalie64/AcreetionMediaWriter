@@ -4,6 +4,7 @@
  * Copyright (C) 2024 Jan Grulich <jgrulich@redhat.com>
  * Copyright (C) 2016 Martin Bříza <mbriza@redhat.com>
  *
+ *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
@@ -22,16 +23,6 @@
 #ifndef RESTOREJOB_H
 #define RESTOREJOB_H
 
-#include "job.h"
-
-class RestoreJob : public Job
-{
-    Q_OBJECT
-public:
-    explicit RestoreJob(const QString &where);
-
-public slots:
-    void work() override;
-};
+int runRestoreJob(const char *where);
 
 #endif // RESTOREJOB_H

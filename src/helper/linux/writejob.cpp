@@ -4,6 +4,7 @@
  * Copyright (C) 2024 Jan Grulich <jgrulich@redhat.com>
  * Copyright (C) 2016 Martin Bříza <mbriza@redhat.com>
  *
+ *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
@@ -20,256 +21,254 @@
  */
 
 #include "writejob.h"
-
-#include <QCoreApplication>
-#include <QProcess>
-#include <QRegularExpression>
-#include <QTimer>
-#include <QtGlobal>
-
-#include <lzma.h>
+#include "job.h"
 
 #include "isomd5/libcheckisomd5.h"
 
-WriteJob::WriteJob(const QString &what, const QString &where)
-    : Job(what, where)
-{
-    connect(&watcher, &QFileSystemWatcher::fileChanged, this, &WriteJob::onFileChanged);
-    QTimer::singleShot(0, this, SLOT(work()));
-}
+#include <glib.h>
+#include <glib/gstdio.h>
+#include <lzma.h>
+#include <unistd.h>
 
-int WriteJob::staticOnMediaCheckAdvanced(void *data, long long offset, long long total)
-{
-    return ((WriteJob *)data)->onMediaCheckAdvanced(offset, total);
-}
+#include <cerrno>
+#include <cstring>
+#include <string>
 
-int WriteJob::onMediaCheckAdvanced(long long offset, long long total)
+namespace
 {
-    Q_UNUSED(total);
-    out << offset << "\n";
-    out.flush();
+
+int mediaCheckCb(void *, long long offset, long long)
+{
+    helperOut("%lld\n", offset);
     return 0;
 }
 
-bool WriteJob::write(int fd)
+bool writePlain(int fd, const char *path)
 {
-    if (what.endsWith(".xz"))
-        return writeCompressed(fd);
-    else
-        return writePlain(fd);
+    GError *err = nullptr;
+    GIOChannel *channel = g_io_channel_new_file(path, "r", &err);
+    if (!channel) {
+        helperErr("Source image is not readable: %s\n", err ? err->message : path);
+        g_clear_error(&err);
+        return false;
+    }
+    g_io_channel_set_encoding(channel, nullptr, nullptr);
+
+    AlignedBuffer buffer;
+    if (!buffer.data) {
+        helperErr("Failed to allocate write buffer\n");
+        g_io_channel_unref(channel);
+        return false;
+    }
+
+    gint64 total = 0;
+    while (true) {
+        gsize len = 0;
+        GIOStatus status = g_io_channel_read_chars(channel, buffer.data, buffer.size, &len, &err);
+        if (status == G_IO_STATUS_EOF)
+            break;
+        if (status != G_IO_STATUS_NORMAL) {
+            helperErr("Source image is not readable: %s\n", err ? err->message : "read error");
+            g_clear_error(&err);
+            g_io_channel_unref(channel);
+            return false;
+        }
+        gsize written = 0;
+        while (written < len) {
+            const ssize_t n = ::write(fd, buffer.data + written, len - written);
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR)
+                    continue;
+                helperErr("Destination drive is not writable\n");
+                g_io_channel_unref(channel);
+                return false;
+            }
+            written += static_cast<gsize>(n);
+        }
+        total += static_cast<gint64>(len);
+        helperOut("%lld\n", static_cast<long long>(total));
+    }
+
+    g_io_channel_unref(channel);
+    return true;
 }
 
-bool WriteJob::writeCompressed(int fd)
+bool writeCompressed(int fd, const char *path)
 {
-    qint64 totalRead = 0;
+    gint fdSrc = g_open(path, O_RDONLY, 0);
+    if (fdSrc < 0) {
+        helperErr("Source image is not readable\n");
+        return false;
+    }
 
     lzma_stream strm = LZMA_STREAM_INIT;
-    lzma_ret ret;
-
-    auto inBufferOwner = pageAlignedBuffer();
-    char *inBuffer = std::get<1>(inBufferOwner);
-
-    auto outBufferOwner = pageAlignedBuffer();
-    char *outBuffer = std::get<1>(outBufferOwner);
-    std::size_t bufferSize = std::get<2>(outBufferOwner);
-
-    QFile file(what);
-    if (!file.open(QIODevice::ReadOnly)) {
-        err << tr("Source image is not readable") << what;
-        err.flush();
-        qApp->exit(2);
-        return false;
-    }
-
-    ret = lzma_stream_decoder(&strm, MEDIAWRITER_LZMA_LIMIT, LZMA_CONCATENATED);
+    lzma_ret ret = lzma_stream_decoder(&strm, MEDIAWRITER_LZMA_LIMIT, LZMA_CONCATENATED);
     if (ret != LZMA_OK) {
-        err << tr("Failed to start decompressing.");
+        helperErr("Failed to start decompressing.\n");
+        g_close(fdSrc, nullptr);
         return false;
     }
 
-    strm.next_in = reinterpret_cast<uint8_t *>(inBuffer);
-    strm.avail_in = 0;
-    strm.next_out = reinterpret_cast<uint8_t *>(outBuffer);
-    strm.avail_out = bufferSize;
+    AlignedBuffer inBuf;
+    AlignedBuffer outBuf;
+    if (!inBuf.data || !outBuf.data) {
+        helperErr("Failed to allocate write buffers\n");
+        lzma_end(&strm);
+        g_close(fdSrc, nullptr);
+        return false;
+    }
 
+    strm.next_in = reinterpret_cast<uint8_t *>(inBuf.data);
+    strm.avail_in = 0;
+    strm.next_out = reinterpret_cast<uint8_t *>(outBuf.data);
+    strm.avail_out = outBuf.size;
+
+    gint64 totalRead = 0;
     while (true) {
         if (strm.avail_in == 0) {
-            qint64 len = file.read(inBuffer, bufferSize);
+            const ssize_t len = ::read(fdSrc, inBuf.data, inBuf.size);
+            if (len < 0) {
+                if (errno == EINTR)
+                    continue;
+                helperErr("Source image is not readable\n");
+                lzma_end(&strm);
+                g_close(fdSrc, nullptr);
+                return false;
+            }
             totalRead += len;
-
-            strm.next_in = reinterpret_cast<uint8_t *>(inBuffer);
-            strm.avail_in = len;
-
-            out << totalRead << "\n";
-            out.flush();
+            strm.next_in = reinterpret_cast<uint8_t *>(inBuf.data);
+            strm.avail_in = static_cast<size_t>(len);
+            helperOut("%lld\n", static_cast<long long>(totalRead));
         }
 
         ret = lzma_code(&strm, strm.avail_in == 0 ? LZMA_FINISH : LZMA_RUN);
         if (ret == LZMA_STREAM_END) {
-            quint64 len = ::write(fd, outBuffer, bufferSize - strm.avail_out);
-            if (len != bufferSize - strm.avail_out) {
-                err << tr("Destination drive is not writable");
-                qApp->exit(3);
-                return false;
+            const size_t pending = outBuf.size - strm.avail_out;
+            if (pending > 0) {
+                size_t written = 0;
+                while (written < pending) {
+                    const ssize_t n = ::write(fd, outBuf.data + written, pending - written);
+                    if (n <= 0)
+                        break;
+                    written += static_cast<size_t>(n);
+                }
+                if (written != pending) {
+                    helperErr("Destination drive is not writable\n");
+                    lzma_end(&strm);
+                    g_close(fdSrc, nullptr);
+                    return false;
+                }
             }
+            lzma_end(&strm);
+            g_close(fdSrc, nullptr);
             return true;
         }
         if (ret != LZMA_OK) {
             switch (ret) {
             case LZMA_MEM_ERROR:
-                err << tr("There is not enough memory to decompress the file.");
+                helperErr("There is not enough memory to decompress the file.\n");
                 break;
             case LZMA_FORMAT_ERROR:
             case LZMA_DATA_ERROR:
             case LZMA_BUF_ERROR:
-                err << tr("The downloaded compressed file is corrupted.");
+                helperErr("The downloaded compressed file is corrupted.\n");
                 break;
             case LZMA_OPTIONS_ERROR:
-                err << tr("Unsupported compression options.");
+                helperErr("Unsupported compression options.\n");
                 break;
             default:
-                err << tr("Unknown decompression error.");
+                helperErr("Unknown decompression error.\n");
                 break;
             }
-            qApp->exit(4);
+            lzma_end(&strm);
+            g_close(fdSrc, nullptr);
             return false;
         }
 
         if (strm.avail_out == 0) {
-            quint64 len = ::write(fd, outBuffer, bufferSize - strm.avail_out);
-            if (len != bufferSize - strm.avail_out) {
-                err << tr("Destination drive is not writable");
-                qApp->exit(3);
-                return false;
+            size_t written = 0;
+            while (written < outBuf.size) {
+                const ssize_t n = ::write(fd, outBuf.data + written, outBuf.size - written);
+                if (n <= 0) {
+                    if (n < 0 && errno == EINTR)
+                        continue;
+                    helperErr("Destination drive is not writable\n");
+                    lzma_end(&strm);
+                    g_close(fdSrc, nullptr);
+                    return false;
+                }
+                written += static_cast<size_t>(n);
             }
-            strm.next_out = reinterpret_cast<uint8_t *>(outBuffer);
-            strm.avail_out = bufferSize;
+            strm.next_out = reinterpret_cast<uint8_t *>(outBuf.data);
+            strm.avail_out = outBuf.size;
         }
     }
 }
 
-bool WriteJob::writePlain(int fd)
+int checkWrittenMedia(int fd)
 {
-    QFile inFile(what);
-    if (!inFile.open(QIODevice::ReadOnly)) {
-        err << tr("Source image is not readable") << what;
-        err.flush();
-        qApp->exit(2);
-        return false;
-    }
-
-    // Doing this so that ownership will kept in std::get<0>(bufferOwner).
-    auto bufferOwner = pageAlignedBuffer();
-    char *buffer = std::get<1>(bufferOwner);
-    qint64 size = std::get<2>(bufferOwner);
-    qint64 total = 0;
-
-    while (!inFile.atEnd()) {
-        qint64 len = inFile.read(buffer, size);
-        if (len < 0) {
-            err << tr("Source image is not readable");
-            err.flush();
-            qApp->exit(3);
-            return false;
-        }
-        qint64 written = ::write(fd, buffer, len);
-        if (written != len) {
-            err << tr("Destination drive is not writable");
-            err.flush();
-            qApp->exit(3);
-            return false;
-        }
-        total += len;
-        out << total << '\n';
-        out.flush();
-    }
-
-    inFile.close();
-    sync();
-
-    return true;
-}
-
-bool WriteJob::check(int fd)
-{
-    out << "CHECK\n";
-    out.flush();
-    switch (mediaCheckFD(fd, &WriteJob::staticOnMediaCheckAdvanced, this)) {
+    helperOut("CHECK\n");
+    switch (mediaCheckFD(fd, mediaCheckCb, nullptr)) {
     case ISOMD5SUM_CHECK_NOT_FOUND:
     case ISOMD5SUM_CHECK_PASSED:
-        out << "DONE\n";
-        out.flush();
-        err << "OK\n";
-        err.flush();
-        qApp->exit(0);
-        return false;
+        helperOut("DONE\n");
+        helperErr("OK\n");
+        return 0;
     case ISOMD5SUM_CHECK_FAILED:
-        err << tr("Your drive is probably damaged.") << "\n";
-        err.flush();
-        qApp->exit(1);
-        return false;
+        helperErr("Your drive is probably damaged.\n");
+        return 1;
     default:
-        err << tr("Unexpected error occurred during media check.") << "\n";
-        err.flush();
-        qApp->exit(1);
-        return false;
-    }
-    return true;
-}
-
-void WriteJob::work()
-{
-    // have to keep the QDBus wrapper, otherwise the file gets closed
-    fd = getDescriptor();
-    if (fd.fileDescriptor() < 0)
-        return;
-
-    if (what.endsWith(".part")) {
-        watcher.addPath(what);
-    } else {
-        if (!write(fd.fileDescriptor()))
-            return;
-
-        check(fd.fileDescriptor());
+        helperErr("Unexpected error occurred during media check.\n");
+        return 1;
     }
 }
 
-void WriteJob::onFileChanged(const QString &path)
+bool endsWith(const char *s, const char *suffix)
 {
-    if (QFile::exists(path))
-        return;
-
-    what.replace(QRegularExpression(".part$"), "");
-
-    if (!QFile::exists(what)) {
-        qApp->exit(4);
-        return;
-    }
-
-    // to immediately trigger the UI into writing mode
-    out << "WRITE\n";
-    out.flush();
-    out << "1\n";
-    out.flush();
-
-    if (!write(fd.fileDescriptor())) {
-        qApp->exit(4);
-        return;
-    }
-
-    check(fd.fileDescriptor());
+    const size_t sl = strlen(s);
+    const size_t xl = strlen(suffix);
+    return sl >= xl && strcmp(s + sl - xl, suffix) == 0;
 }
 
-std::tuple<std::unique_ptr<char[]>, char *, std::size_t> pageAlignedBuffer(std::size_t pages)
+} // namespace
+
+int runWriteJob(const char *whatIn, const char *where)
 {
-    static const std::size_t pagesize = getpagesize();
-    const std::size_t size = pages * pagesize;
-    std::size_t space = size + pagesize;
-    std::unique_ptr<char[]> owner(new char[space]);
-    void *buffer = owner.get();
-    Q_ASSERT(space - size == pagesize);
-    void *ptr = std::align(pagesize, size, buffer, space);
-    // This should never fail since std::align should not return a nullptr if the assertion above passes.
-    Q_CHECK_PTR(ptr);
-    return std::make_tuple(std::move(owner), static_cast<char *>(buffer), size);
-};
+    std::string what(whatIn);
+
+    GError *err = nullptr;
+    int fd = udisksOpenDevice(where, &err);
+    if (fd < 0) {
+        helperErr("Failed to open device: %s\n", err ? err->message : "unknown error");
+        g_clear_error(&err);
+        return 2;
+    }
+
+    if (endsWith(what.c_str(), ".part")) {
+        const std::string finalPath = what.substr(0, what.size() - 5);
+        // The caller may start the helper while the download is still running;
+        // wait for the finished file, same as the old Qt helper did.
+        while (!g_file_test(finalPath.c_str(), G_FILE_TEST_EXISTS)) {
+            if (!g_file_test(what.c_str(), G_FILE_TEST_EXISTS)) {
+                helperErr("Downloaded image disappeared before writing started\n");
+                close(fd);
+                return 4;
+            }
+            g_usleep(200 * 1000);
+        }
+        what = finalPath;
+        helperOut("WRITE\n");
+        helperOut("1\n");
+    }
+
+    const bool ok = endsWith(what.c_str(), ".xz") ? writeCompressed(fd, what.c_str()) : writePlain(fd, what.c_str());
+    if (!ok) {
+        close(fd);
+        return 4;
+    }
+
+    sync();
+    const int rc = checkWrittenMedia(fd);
+    close(fd);
+    return rc;
+}

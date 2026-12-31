@@ -4,6 +4,7 @@
  *
  * Based on Fedora Media Writer by the Fedora Project
  *
+ *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
@@ -20,216 +21,212 @@
  */
 
 #include "ventoyinstalljob.h"
+#include "job.h"
 
-#include <QCoreApplication>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
+#include <gio/gio.h>
+#include <glib.h>
+#include <glib/gstdio.h>
+#include <unistd.h>
 
-const QString VentoyInstallJob::VENTOY_VERSION = "1.0.99";
-const QString VentoyInstallJob::VENTOY_URL =
-    QStringLiteral("https://github.com/ventoy/Ventoy/releases/download/v%1/ventoy-%1-linux.tar.gz")
-        .arg(VENTOY_VERSION);
+#include <string>
+#include <vector>
 
-VentoyInstallJob::VentoyInstallJob(const QString &where, bool useGpt)
-    : Job(where)
-    , m_useGpt(useGpt)
+namespace
 {
+
+const char *VENTOY_VERSION = "1.0.99";
+const char *VENTOY_URL = "https://github.com/ventoy/Ventoy/releases/download/v1.0.99/ventoy-1.0.99-linux.tar.gz";
+
+std::string baseName(const std::string &path)
+{
+    const size_t pos = path.find_last_of('/');
+    return pos == std::string::npos ? path : path.substr(pos + 1);
 }
 
-VentoyInstallJob::VentoyInstallJob(const QString &what, const QString &where, bool useGpt)
-    : Job(what, where)
-    , m_isoPath(what)
-    , m_useGpt(useGpt)
+bool fileExists(const std::string &path)
 {
+    return g_file_test(path.c_str(), G_FILE_TEST_EXISTS);
 }
 
-void VentoyInstallJob::work()
+bool isDir(const std::string &path)
 {
-    out << "VENTOY_START" << Qt::endl;
+    return g_file_test(path.c_str(), G_FILE_TEST_IS_DIR);
+}
 
-    // Get the raw block device descriptor via UDisks2 (same as WriteJob)
-    fd = getDescriptor();
-    if (!fd.isValid()) {
-        err << "Could not open device" << Qt::endl;
-        QCoreApplication::exit(2);
+void removeTree(const std::string &path)
+{
+    if (!g_file_test(path.c_str(), G_FILE_TEST_EXISTS))
         return;
-    }
-
-    // Resolve the block device path from the D-Bus identifier
-    QString blockDevice = where;
-    // The UDisks2 path looks like /org/freedesktop/UDisks2/block_devices/sdb
-    // We want /dev/sdb
-    QString devName = blockDevice.section('/', -1);
-    QString devicePath = QStringLiteral("/dev/%1").arg(devName);
-
-    out << "VENTOY_DOWNLOAD" << Qt::endl;
-
-    // Download Ventoy tarball from GitHub
-    m_tempDir = new QTemporaryDir();
-    if (!m_tempDir->isValid()) {
-        err << "Could not create temp directory" << Qt::endl;
-        QCoreApplication::exit(3);
-        return;
-    }
-
-    // Use QProcess to download with curl since it's simpler than QNAM in the helper
-    QString tarballPath = m_tempDir->path() + "/ventoy.tar.gz";
-    QProcess dlProc;
-    dlProc.setProgram("curl");
-    dlProc.setArguments({"-sL", "-o", tarballPath, VENTOY_URL});
-    dlProc.start();
-    dlProc.waitForFinished(-1);
-
-    if (dlProc.exitCode() != 0) {
-        err << "Failed to download Ventoy" << Qt::endl;
-        QCoreApplication::exit(4);
-        return;
-    }
-
-    // Extract the tarball using tar (simpler than linking libarchive)
-    QProcess extractProc;
-    extractProc.setProgram("tar");
-    extractProc.setArguments({"-xzf", tarballPath, "-C", m_tempDir->path()});
-    extractProc.start();
-    extractProc.waitForFinished(-1);
-
-    if (extractProc.exitCode() != 0) {
-        err << "Failed to extract Ventoy" << Qt::endl;
-        QCoreApplication::exit(5);
-        return;
-    }
-
-    // Find the Ventoy2Disk.sh script
-    QString ventoyDir = m_tempDir->path() + "/ventoy-" + VENTOY_VERSION;
-    QString ventoyScript = ventoyDir + "/Ventoy2Disk.sh";
-    if (!QFile::exists(ventoyScript)) {
-        // Try alternate directory structure
-        QDir dir(m_tempDir->path());
-        QStringList candidates = dir.entryList(QStringList{"*ventoy*"}, QDir::Dirs);
-        if (!candidates.isEmpty()) {
-            ventoyScript = dir.absoluteFilePath(candidates.first()) + "/Ventoy2Disk.sh";
+    if (isDir(path)) {
+        GDir *dir = g_dir_open(path.c_str(), 0, nullptr);
+        if (dir) {
+            const gchar *name = nullptr;
+            while ((name = g_dir_read_name(dir)))
+                removeTree(path + "/" + name);
+            g_dir_close(dir);
         }
+        g_rmdir(path.c_str());
+    } else {
+        g_unlink(path.c_str());
+    }
+}
+
+std::vector<std::string> lsblkPartitions(const std::string &devicePath)
+{
+    std::string out;
+    std::vector<std::string> parts;
+    if (!runCommand({"lsblk", "-o", "NAME,LABEL,FSTYPE", "-l", "-n", devicePath}, &out, false))
+        return parts;
+
+    const std::string devName = baseName(devicePath);
+    gchar **lines = g_strsplit(out.c_str(), "\n", -1);
+    for (int i = 0; lines[i]; ++i) {
+        if (!lines[i][0] || strstr(lines[i], "VTOYEFI"))
+            continue;
+        // skip line containing device name + "1" (Ventoy EFI partition)
+        if (strstr(lines[i], (devName + "1").c_str()))
+            continue;
+        gchar **cols = g_strsplit_set(lines[i], " \t", -1);
+        for (int c = 0; cols[c]; ++c) {
+            std::string part = cols[c];
+            if (part.empty())
+                continue;
+            if (part.find("\xe2\x94\x9c") == 0 || part.find("\xe2\x94\x94") == 0)
+                part = part.substr(3); // drop tree glyph prefix
+            // strip leading non-alnum tree characters
+            size_t start = 0;
+            while (start < part.size() && !g_ascii_isalnum(part[start]))
+                ++start;
+            part = part.substr(start);
+            if (!part.empty() && part != devName) {
+                parts.push_back("/dev/" + part);
+                break;
+            }
+        }
+        g_strfreev(cols);
+    }
+    g_strfreev(lines);
+    return parts;
+}
+
+} // namespace
+
+int runVentoyJob(const char *isoPath, const char *where, bool useGpt)
+{
+    helperOut("VENTOY_START\n");
+
+    GError *err = nullptr;
+    int fd = udisksOpenDevice(where, &err);
+    if (fd < 0) {
+        helperErr("Could not open device: %s\n", err ? err->message : "unknown error");
+        g_clear_error(&err);
+        return 2;
     }
 
-    if (!QFile::exists(ventoyScript)) {
-        err << "Could not find Ventoy2Disk.sh" << Qt::endl;
-        QCoreApplication::exit(6);
-        return;
+    const std::string devName = baseName(where);
+    const std::string devicePath = "/dev/" + devName;
+
+    helperOut("VENTOY_DOWNLOAD\n");
+
+    gchar *tempDirC = g_dir_make_tmp("acreetion-ventoy-XXXXXX", &err);
+    if (!tempDirC) {
+        helperErr("Could not create temp directory: %s\n", err ? err->message : "unknown error");
+        g_clear_error(&err);
+        close(fd);
+        return 3;
+    }
+    const std::string tempDir(tempDirC);
+    g_free(tempDirC);
+
+    const std::string tarballPath = tempDir + "/ventoy.tar.gz";
+    if (!runCommand({"curl", "-sL", "-o", tarballPath, VENTOY_URL}, nullptr, false)) {
+        helperErr("Failed to download Ventoy\n");
+        removeTree(tempDir);
+        close(fd);
+        return 4;
     }
 
-    // Make it executable
-    QFile::setPermissions(ventoyScript, QFile::permissions(ventoyScript) | QFile::ExeUser | QFile::ExeGroup | QFile::ExeOther);
-
-    // Unmount any mounted partitions on the device first
-    QProcess umountProc;
-    umountProc.setProgram("umount");
-    umountProc.setArguments({devicePath + "*"});
-    umountProc.start();
-    umountProc.waitForFinished(10000);
-
-    // Run Ventoy2Disk.sh to install Ventoy (non-interactive)
-    // -g flag = GPT partition table (UEFI), omitted = MBR (BIOS/legacy)
-    out << "VENTOY_INSTALLING" << Qt::endl;
-    out << "VENTOY_MODE_" << (m_useGpt ? "GPT" : "MBR") << Qt::endl;
-
-    QStringList ventoyArgs = {ventoyScript, "-i"};
-    if (m_useGpt) {
-        ventoyArgs << "-g"; // GPT for UEFI
-    }
-    ventoyArgs << devicePath;
-
-    QProcess ventoyProc;
-    ventoyProc.setProgram("bash");
-    ventoyProc.setArguments(ventoyArgs);
-    ventoyProc.setProcessChannelMode(QProcess::ForwardedChannels);
-    ventoyProc.start();
-    ventoyProc.waitForFinished(-1);
-
-    if (ventoyProc.exitCode() != 0) {
-        err << "Ventoy installation failed" << Qt::endl;
-        QCoreApplication::exit(7);
-        return;
+    if (!runCommand({"tar", "-xzf", tarballPath, "-C", tempDir}, nullptr, false)) {
+        helperErr("Failed to extract Ventoy\n");
+        removeTree(tempDir);
+        close(fd);
+        return 5;
     }
 
-    // If an ISO path was provided, copy it to the Ventoy data partition
-    if (!m_isoPath.isEmpty()) {
-        out << "VENTOY_COPYING_ISO" << Qt::endl;
-
-        // Ventoy creates a data partition (usually the last partition, ExFAT or NTFS)
-        // Find it by looking for the Ventoy partition label
-        QProcess findPartProc;
-        findPartProc.setProgram("lsblk");
-        findPartProc.setArguments({"-o", "NAME,LABEL,FSTYPE", "-l", "-n", devicePath});
-        findPartProc.start();
-        findPartProc.waitForFinished(10000);
-
-        QString partOutput = QString::fromUtf8(findPartProc.readAllStandardOutput());
-        QStringList partLines = partOutput.split('\n', Qt::SkipEmptyParts);
-
-        QString ventoyPartition;
-        for (const QString &line : partLines) {
-            // Look for the partition that doesn't have "VTOYEFI" label
-            if (!line.contains("VTOYEFI") && !line.contains(devName + "1")) {
-                QStringList cols = line.split(' ', Qt::SkipEmptyParts);
-                if (cols.size() >= 1) {
-                    QString partName = cols[0].trimmed();
-                    if (partName.startsWith("├─") || partName.startsWith("└─"))
-                        partName = partName.mid(1).trimmed();
-                    if (!partName.isEmpty() && partName != devName) {
-                        ventoyPartition = "/dev/" + partName;
+    std::string ventoyScript = tempDir + "/ventoy-" + VENTOY_VERSION + "/Ventoy2Disk.sh";
+    if (!fileExists(ventoyScript)) {
+        GDir *dir = g_dir_open(tempDir.c_str(), 0, nullptr);
+        if (dir) {
+            const gchar *entry = nullptr;
+            while ((entry = g_dir_read_name(dir))) {
+                if (strstr(entry, "ventoy")) {
+                    const std::string candidate = tempDir + "/" + entry + "/Ventoy2Disk.sh";
+                    if (fileExists(candidate)) {
+                        ventoyScript = candidate;
+                        break;
                     }
                 }
             }
+            g_dir_close(dir);
         }
+    }
+    if (!fileExists(ventoyScript)) {
+        helperErr("Could not find Ventoy2Disk.sh\n");
+        removeTree(tempDir);
+        close(fd);
+        return 6;
+    }
 
-        // Fallback: just try the last partition
-        if (ventoyPartition.isEmpty()) {
-            ventoyPartition = devicePath + "2"; // Ventoy typically uses partition 2 for data
-        }
+    g_chmod(ventoyScript.c_str(), 0755);
 
-        // Mount the Ventoy data partition
-        QString mountPoint = m_tempDir->path() + "/mnt";
-        QDir().mkpath(mountPoint);
+    // Unmount anything mounted on the device before installing.
+    runCommand({"umount", devicePath + "*"}, nullptr, false);
 
-        QProcess mountProc;
-        mountProc.setProgram("mount");
-        mountProc.setArguments({ventoyPartition, mountPoint});
-        mountProc.start();
-        mountProc.waitForFinished(10000);
+    helperOut("VENTOY_INSTALLING\n");
+    helperOut("VENTOY_MODE_%s\n", useGpt ? "GPT" : "MBR");
 
-        if (mountProc.exitCode() == 0) {
-            // Copy the ISO to the Ventoy data partition
-            QString isoFileName = QFileInfo(m_isoPath).fileName();
-            QString destPath = mountPoint + "/" + isoFileName;
+    std::vector<std::string> ventoyArgs = {"bash", ventoyScript, "-i"};
+    if (useGpt)
+        ventoyArgs.push_back("-g");
+    ventoyArgs.push_back(devicePath);
+    if (!runCommand(ventoyArgs, nullptr, true)) {
+        helperErr("Ventoy installation failed\n");
+        removeTree(tempDir);
+        close(fd);
+        return 7;
+    }
 
-            QFile::remove(destPath); // Remove any existing file with same name
-            if (QFile::copy(m_isoPath, destPath)) {
-                out << "VENTOY_ISO_COPIED" << Qt::endl;
+    if (isoPath && isoPath[0]) {
+        helperOut("VENTOY_COPYING_ISO\n");
+
+        std::vector<std::string> parts = lsblkPartitions(devicePath);
+        std::string ventoyPartition = parts.empty() ? devicePath + "2" : parts.back();
+
+        const std::string mountPoint = tempDir + "/mnt";
+        g_mkdir_with_parents(mountPoint.c_str(), 0755);
+
+        if (runCommand({"mount", ventoyPartition, mountPoint}, nullptr, false)) {
+            const std::string isoName = baseName(isoPath);
+            const std::string destPath = mountPoint + "/" + isoName;
+            g_unlink(destPath.c_str());
+
+            GFile *src = g_file_new_for_path(isoPath);
+            GFile *dst = g_file_new_for_path(destPath.c_str());
+            GError *copyErr = nullptr;
+            if (g_file_copy(src, dst, G_FILE_COPY_OVERWRITE, nullptr, nullptr, nullptr, &copyErr)) {
+                helperOut("VENTOY_ISO_COPIED\n");
             } else {
-                // Fallback: try with dd
-                QProcess ddProc;
-                ddProc.setProgram("dd");
-                ddProc.setArguments({"if=" + m_isoPath, "of=" + destPath, "bs=1M", "status=progress"});
-                ddProc.start();
-                ddProc.waitForFinished(-1);
+                g_clear_error(&copyErr);
+                runCommand({"dd", std::string("if=") + isoPath, std::string("of=") + destPath, "bs=1M", "status=progress"}, nullptr, true);
             }
-
-            // Unmount
-            QProcess umountDataProc;
-            umountDataProc.setProgram("umount");
-            umountDataProc.setArguments({mountPoint});
-            umountDataProc.start();
-            umountDataProc.waitForFinished(5000);
+            g_object_unref(src);
+            g_object_unref(dst);
+            runCommand({"umount", mountPoint}, nullptr, false);
         }
     }
 
-    // Cleanup
-    delete m_tempDir;
-    m_tempDir = nullptr;
-
-    out << "VENTOY_DONE" << Qt::endl;
-    QCoreApplication::exit(0);
+    removeTree(tempDir);
+    close(fd);
+    helperOut("VENTOY_DONE\n");
+    return 0;
 }
-
-
