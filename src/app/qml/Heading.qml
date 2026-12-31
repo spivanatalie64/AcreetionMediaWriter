@@ -25,8 +25,8 @@ Label {
     id: mainLabel
     property int level: 0
     font.bold: level > 1
-    // AcreetionOS green accent for headings
-    color: acreetionOSTheme.green
+    // Headings follow the desktop's accent colour (GTK/Cinnamon theme)
+    color: acreetionOSTheme.accent
     
     font.pointSize: referenceLabel.font.pointSize + level
     property list<QtObject> children: [

@@ -81,7 +81,7 @@ Page {
             id: fileCol
 
             QQC2.Label {
-                text: releases.localFile.iso ? (String)(releases.localFile.iso).split("/").slice(-1)[0] : ("<font color=\"gray\">" + qsTr("None") + "</font>")
+                text: releases.localFile.iso ? (String)(releases.localFile.iso).split("/").slice(-1)[0] : ("<font color=\"" + acreetionOSTheme.textSecondary + "\">" + qsTr("None") + "</font>")
                 Layout.fillWidth: true
                 elide: QQC2.Label.ElideRight
             }

@@ -104,14 +104,14 @@ QQC2.Page {
                 implicitHeight: units.gridUnit * 2
                 background: Rectangle {
                     color: acreetionOSTheme.surfaceCard
-                    border.color: acreetionOSTheme.green
+                    border.color: acreetionOSTheme.accent
                     border.width: 1
                     radius: 6
                 }
                 contentItem: Text {
                     id: prevBtnText
                     text: prevButton.text
-                    color: acreetionOSTheme.green
+                    color: acreetionOSTheme.accent
                     verticalAlignment: Text.AlignVCenter
                     horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: Math.round(units.gridUnit * 0.6)

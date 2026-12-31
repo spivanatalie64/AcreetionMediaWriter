@@ -26,8 +26,22 @@ import QtQuick.Window
 ApplicationWindow {
     id: mainWindow
     visible: true
-    // AcreetionOS brand background — respects dark/light mode
+    // Background and control palette follow the system GTK/Cinnamon theme
     color: acreetionOSTheme.surface
+    palette.window: acreetionOSTheme.surface
+    palette.windowText: acreetionOSTheme.textPrimary
+    palette.base: acreetionOSTheme.surfaceAlt
+    palette.alternateBase: acreetionOSTheme.surfaceCard
+    palette.text: acreetionOSTheme.textPrimary
+    palette.button: acreetionOSTheme.surfaceCard
+    palette.buttonText: acreetionOSTheme.textPrimary
+    palette.brightText: acreetionOSTheme.textOnAccent
+    palette.highlight: acreetionOSTheme.accent
+    palette.highlightedText: acreetionOSTheme.textOnAccent
+    palette.mid: acreetionOSTheme.border
+    palette.midlight: acreetionOSTheme.surfaceHover
+    palette.dark: acreetionOSTheme.textSecondary
+    palette.light: acreetionOSTheme.surface
     minimumWidth: Math.max(640, units.gridUnit * 20)
     maximumWidth: Screen.desktopAvailableWidth
     minimumHeight: Math.max(480, units.gridUnit * 15)

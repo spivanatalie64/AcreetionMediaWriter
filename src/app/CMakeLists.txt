@@ -11,6 +11,7 @@ set(MEDIAWRITER_SRCS
     notifications.cpp
     portalfiledialog.cpp
     releasemanager.cpp
+    themehelper.cpp
     utilities.cpp
 )
 

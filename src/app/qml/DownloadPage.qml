@@ -139,7 +139,7 @@ Page {
         QQC2.Label {
             id: messageSelectedImage
             visible: releases.selected && releases.selected.isLocal
-            text: "<font color=\"gray\">" + qsTr("Selected:") + "</font> " + (releases.variant.iso ? (((String)(releases.variant.iso)).split("/").slice(-1)[0]) : ("<font color=\"gray\">" + qsTr("None") + "</font>"))
+            text: "<font color=\"" + acreetionOSTheme.textSecondary + "\">" + qsTr("Selected:") + "</font> " + (releases.variant.iso ? (((String)(releases.variant.iso)).split("/").slice(-1)[0]) : ("<font color=\"" + acreetionOSTheme.textSecondary + "\">" + qsTr("None") + "</font>"))
             width: infoColumn.width
             wrapMode: QQC2.Label.Wrap
         }

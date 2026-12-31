@@ -22,6 +22,9 @@
 #include <cstdlib>
 
 #include <QApplication>
+#include <QFileInfo>
+#include <QHash>
+#include <QLibraryInfo>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QStyleHints>
@@ -34,6 +37,45 @@
 #include "drivemanager.h"
 #include "portalfiledialog.h"
 #include "releasemanager.h"
+#include "themehelper.h"
+
+#ifdef Q_OS_LINUX
+namespace
+{
+
+// why: asking for a platform theme Qt doesn't have installed makes Qt warn
+// and fall back anyway; check first so we only set a value we can honour.
+bool platformThemeAvailable(const QString &name)
+{
+    static const QHash<QString, QStringList> pluginNames = {
+        {QStringLiteral("gtk3"), {QStringLiteral("libqgtk3.so")}},
+        {QStringLiteral("gtk4"), {QStringLiteral("libqgtk4.so")}},
+        {QStringLiteral("xdgdesktopportal"), {QStringLiteral("libqxdgdesktopportal.so")}},
+        {QStringLiteral("kde"), {QStringLiteral("KDEPlasmaPlatformTheme6.so")}},
+        {QStringLiteral("qt6ct"), {QStringLiteral("libqt6ct.so")}},
+    };
+    const QStringList candidates = pluginNames.value(name);
+    if (candidates.isEmpty())
+        return false;
+
+    QStringList dirs;
+    const QStringList libraryPaths = QCoreApplication::libraryPaths();
+    for (const QString &p : libraryPaths)
+        dirs << p + QStringLiteral("/platformthemes");
+    dirs << QLibraryInfo::path(QLibraryInfo::PluginsPath) + QStringLiteral("/platformthemes");
+    dirs.removeDuplicates();
+
+    for (const QString &dir : dirs) {
+        for (const QString &file : candidates) {
+            if (QFileInfo::exists(dir + QLatin1Char('/') + file))
+                return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+#endif
 
 int main(int argc, char **argv)
 {
@@ -45,11 +87,35 @@ int main(int argc, char **argv)
     const QString desktopEnv = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toUpper();
     const QString sessionType = qEnvironmentVariable("XDG_SESSION_TYPE").toLower();
     const bool isCinnamon = desktopEnv.contains("CINNAMON");
+    const bool inFlatpak = ThemeHelper::detectFlatpak();
+    const bool inSnap = qEnvironmentVariableIsSet("SNAP");
 
-    // Use GTK3 platform theme for native integration on Cinnamon/GNOME/etc
-    // This makes Qt apps respect the system GTK theme (dark/light mode, fonts, etc.)
+    // why: never clobber a theme override the user (or `flatpak override
+    // --env=QT_QPA_PLATFORMTHEME=...`) already set. Only choose a default
+    // when it is empty. Inside Flatpak/Snap the XDG settings portal is the
+    // sanctioned channel to the host theme; on GTK desktops (Cinnamon, GNOME,
+    // XFCE, MATE, Budgie, ...) the gtk3 platform theme hands Qt the real GTK
+    // palette, fonts and dark/light state. KDE/LXQt keep their native theme.
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORMTHEME")) {
-        qputenv("QT_QPA_PLATFORMTHEME", "gtk3");
+        QString preferred;
+        if (inFlatpak || inSnap) {
+            preferred = QStringLiteral("xdgdesktopportal");
+            if (!platformThemeAvailable(preferred))
+                preferred = QStringLiteral("gtk3");
+        } else if (desktopEnv.contains("KDE") || desktopEnv.contains("LXQT")) {
+            preferred = QStringLiteral("kde");
+        } else {
+            preferred = QStringLiteral("gtk3");
+        }
+
+        if (platformThemeAvailable(preferred)) {
+            qputenv("QT_QPA_PLATFORMTHEME", preferred.toUtf8());
+            qInfo().noquote() << "[Sprungles] QT_QPA_PLATFORMTHEME=" + preferred << "enabled for native theming";
+        } else {
+            qInfo().noquote() << "[Sprungles] No platform theme plugin for" << preferred << "- using GTK CSS palette fallback";
+        }
+    } else {
+        qInfo().noquote() << "[Sprungles] Keeping user override QT_QPA_PLATFORMTHEME=" << qEnvironmentVariable("QT_QPA_PLATFORMTHEME");
     }
 
     // Wayland support for Cinnamon on Wayland sessions
@@ -75,7 +141,6 @@ int main(int argc, char **argv)
     // Log system info for debugging
     qInfo().noquote() << "[Sprungles] Desktop integration:" << (isCinnamon ? "Cinnamon" : desktopEnv);
     qInfo().noquote() << "[Sprungles] Session type:" << sessionType;
-    qInfo().noquote() << "[Sprungles] QT_QPA_PLATFORMTHEME=gtk3 enabled for native theming";
 #endif
 
     // Respect system dark mode preference via GTK3 theme integration
@@ -101,9 +166,16 @@ int main(int argc, char **argv)
 
     QGuiApplication::setDesktopFileName("org.acreetionos.MediaWriter");
 
+    // why: resolve the system theme once and share it with both Qt Widgets
+    // (palette) and QML (context property) so every layer matches GTK.
+    ThemeHelper *themeHelper = new ThemeHelper(&app);
+    themeHelper->applyToApplication();
+    mDebug() << "System theme:" << themeHelper->source() << (themeHelper->isDark() ? "(dark)" : "(light)");
+
     mDebug() << "Injecting QML context properties";
     QQmlApplicationEngine engine;
 
+    engine.rootContext()->setContextProperty("systemTheme", themeHelper);
     engine.rootContext()->setContextProperty("downloadManager", DownloadManager::instance());
     engine.rootContext()->setContextProperty("drives", DriveManager::instance());
     engine.rootContext()->setContextProperty("portalFileDialog", new PortalFileDialog(&app));

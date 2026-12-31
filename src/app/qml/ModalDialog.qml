@@ -30,4 +30,24 @@ QQC2.Dialog {
     focus: true
     closePolicy: QQC2.Popup.CloseOnEscape
     padding: units.gridUnit
+
+    // why: the default Basic dialog background ignores the GTK palette, so
+    // paint it from the adopted theme colours to match Cinnamon/GTK3/4.
+    background: Rectangle {
+        color: acreetionOSTheme.surfaceCard
+        border.color: acreetionOSTheme.border
+        border.width: 1
+        radius: 8
+    }
+
+    palette.window: acreetionOSTheme.surfaceCard
+    palette.windowText: acreetionOSTheme.textPrimary
+    palette.base: acreetionOSTheme.surfaceAlt
+    palette.text: acreetionOSTheme.textPrimary
+    palette.button: acreetionOSTheme.surfaceAlt
+    palette.buttonText: acreetionOSTheme.textPrimary
+    palette.brightText: acreetionOSTheme.textOnAccent
+    palette.highlight: acreetionOSTheme.accent
+    palette.highlightedText: acreetionOSTheme.textOnAccent
+    palette.mid: acreetionOSTheme.border
 }
