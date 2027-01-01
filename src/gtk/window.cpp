@@ -691,8 +691,7 @@ void build_ui(AppWindow *app)
 
     // ── Main page ─────────────────────────────────────────────────────
     GtkWidget *mainPage = page_box();
-    GtkWidget *logo = ui_image_new_from_resource("/org/acreetionos/MediaWriter/logo.png");
-    gtk_image_set_pixel_size(GTK_IMAGE(logo), 170);
+    GtkWidget *logo = ui_image_new_from_resource_width("/org/acreetionos/MediaWriter/logo.png", 220);
     gtk_widget_set_halign(logo, GTK_ALIGN_CENTER);
     ui_box_append(mainPage, logo);
     ui_box_append(mainPage, heading_label("Select Image Source"));

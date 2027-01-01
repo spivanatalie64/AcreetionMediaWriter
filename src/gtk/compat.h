@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gtk/gtk.h>
 
 #if GTK_MAJOR_VERSION >= 4
@@ -172,6 +173,18 @@ static inline GtkWidget *ui_image_new_from_resource(const char *resource)
 #else
     return gtk_image_new_from_resource(resource);
 #endif
+}
+
+// The app logo is 1284x816; scale it down for the page so it does not force
+// the window wider than the screen (GtkImage::pixel-size only affects icons).
+static inline GtkWidget *ui_image_new_from_resource_width(const char *resource, int width)
+{
+    GdkPixbuf *pixbuf = gdk_pixbuf_new_from_resource_at_scale(resource, width, -1, TRUE, nullptr);
+    if (!pixbuf)
+        return gtk_image_new_from_resource(resource);
+    GtkWidget *image = gtk_image_new_from_pixbuf(pixbuf);
+    g_object_unref(pixbuf);
+    return image;
 }
 
 static inline void ui_label_set_heading(GtkWidget *label, const char *text)
