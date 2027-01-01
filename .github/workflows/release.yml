@@ -50,17 +50,11 @@ jobs:
       - name: Set env (TAG_NAME)
         run: echo "TAG_NAME=$(bash ./dist/get-tag-name.sh)" >> $GITHUB_ENV
 
-      - name: Install dependencies
+      - name: Install dependencies (GTK3 frontend)
         run: |
           sudo apt update
-          sudo apt install -y liblzma-dev libfuse2
-
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{env.QT_VERSION}}
-          cache: true
-          cache-key-prefix: ${{ github.job }}-qt
+          sudo apt install -y cmake ninja-build pkg-config gettext python3 \
+            libgtk-3-dev libsoup-3.0-dev libjson-glib-dev liblzma-dev libfuse2 glib-networking
 
       - name: Build
         run: |
@@ -73,12 +67,11 @@ jobs:
           DESTDIR=$(pwd)/AppDir cmake --install build
 
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
 
           export LDAI_OUTPUT="AcreetionOSMediaWriter-linux-x86_64-${{ env.TAG_NAME }}.AppImage"
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt --output appimage
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
 
       - name: Create DEB
         run: |
@@ -104,8 +97,8 @@ jobs:
           Section: utils
           Priority: optional
           Homepage: https://github.com/spivanatalie64/AcreetionMediaWriter
-          Depends: libc6, liblzma5, libglib2.0-0, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, hicolor-icon-theme
-          Recommends: polkitd, policykit-1, udisks2
+          Depends: libc6, liblzma5, libglib2.0-0, libgtk-3-0, libsoup-3.0-0, libjson-glib-1.0-0, hicolor-icon-theme
+          Recommends: polkitd, policykit-1, udisks2, glib-networking
           Description: AcreetionOS Media Writer - Write AcreetionOS images to portable drives
            A tool to create a bootable live USB drive with an edition of AcreetionOS.
            It can automatically download the required image and write it to a USB
@@ -129,7 +122,7 @@ jobs:
   Flatpak:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
       options: --privileged
     steps:
       - uses: actions/checkout@v6
@@ -156,17 +149,11 @@ jobs:
       - name: Set env (TAG_NAME)
         run: echo "TAG_NAME=$(bash ./dist/get-tag-name.sh)" >> $GITHUB_ENV
 
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{env.QT_VERSION}}
-          cache: true
-          cache-key-prefix: ${{ github.job }}-qt
-
       - name: Install build dependencies
         run: |
           sudo apt update
-          sudo apt install -y liblzma-dev rpm
+          sudo apt install -y cmake ninja-build pkg-config gettext python3 \
+            libgtk-3-dev libsoup-3.0-dev libjson-glib-dev liblzma-dev rpm
 
       - name: Build
         run: |
@@ -194,8 +181,8 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Sy --noconfirm --needed \
-            cmake ninja gcc \
-            qt6-base qt6-declarative qt6-svg \
+            cmake ninja gcc pkgconf gettext \
+            gtk3 libsoup3 json-glib \
             xz glibc hicolor-icon-theme
 
       - name: Build
@@ -408,7 +395,7 @@ jobs:
 
           mkdir -p dist/win/plugins
           curl -L -o NScurl.zip "https://github.com/negrutiu/nsis-nscurl/releases/download/v25.11.11.274/NScurl.zip"
-          unzip -o NScurl.zip -d NScurl_temp
+          powershell -Command "Expand-Archive -Path NScurl.zip -DestinationPath NScurl_temp -Force"
           cp NScurl_temp/Plugins/x86-unicode/NScurl.dll "dist/win/plugins/"
           rm -rf NScurl.zip NScurl_temp
 

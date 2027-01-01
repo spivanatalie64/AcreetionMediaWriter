@@ -33,11 +33,17 @@ else()
 endif()
 
 if (UNIX AND NOT APPLE)
-    # FIXME: this is not ideal
+    set(LINUX_GTK_FRONTEND ON)
     add_definitions(-DLIBEXECDIR="${CMAKE_INSTALL_FULL_LIBEXECDIR}/mediawriter")
 endif()
 
-find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED Core DBus Gui Network Svg Qml Quick QuickControls2 Widgets)
+if (LINUX_GTK_FRONTEND)
+    # Linux gets the native GTK frontend (GTK3 by default, -DMW_GTK4=ON for
+    # GTK4) and the GLib/GIO helper. No Qt is built or linked on Linux.
+    find_package(PkgConfig REQUIRED)
+else()
+    find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED Core DBus Gui Network Svg Qml Quick QuickControls2 Widgets)
+endif()
 
 add_subdirectory(src)
 

@@ -72,15 +72,17 @@ makepkg -si
 
 ## Building
 
-You can build AcreetionOS Media Writer using the standard Qt `cmake` build system. For a detailed look at how releases are composed, see the [GitHub Actions configuration](https://github.com/spivanatalie64/AcreetionMediaWriter/tree/main/.github/workflows).
+You can build AcreetionOS Media Writer using the standard `cmake` build system. For a detailed look at how releases are composed, see the [GitHub Actions configuration](https://github.com/spivanatalie64/AcreetionMediaWriter/tree/main/.github/workflows).
+
+On Linux the app is a native GTK frontend (GTK3 by default, matching Cinnamon; pass `-DMW_GTK4=ON` for the GTK4 build) and the helper uses GLib/GIO — no Qt on Linux. Windows and macOS still use the Qt frontend and helper.
 
 ### Requirements
 
 | Platform | Dependencies |
 |----------|-------------|
-| Linux    | `udisks2` or `storaged`, `xz-libs` |
-| Windows  | `xz-libs` |
-| macOS    | `xz-libs` |
+| Linux    | build: `gtk3`, `libsoup3`, `json-glib`, `xz`, `pkg-config`, `gettext`, `python`; runtime: `udisks2`, `polkit`, `glib-networking` (TLS for HTTPS downloads) |
+| Windows  | Qt 6, `xz-libs` |
+| macOS    | Qt 6, `xz-libs` |
 
 ### Linux
 
@@ -88,9 +90,12 @@ Specify the install prefix using the `-DCMAKE_INSTALL_PREFIX` cmake option (defa
 
 ```
 cmake [OPTIONS] .
+cmake --build .
 ```
 
-The main binary `mediawriter` will be installed to `$PREFIX/bin` and the helper binary to `$PREFIX/libexec/mediawriter/helper`.
+The main binary `mediawriter` will be installed to `$PREFIX/bin` and the helper binary to `$PREFIX/libexec/mediawriter/helper`. The GTK UI picks up the active Cinnamon/GTK3 (or GTK4) theme automatically, including Flatpak `GTK_THEME` overrides and the settings portal colour scheme.
+
+The AppImage does not bundle the GIO TLS module (`libgiognutls.so`), so hosts without `glib-networking` installed will not be able to download images over HTTPS (the built-in release list still loads). Install `glib-networking` on such systems, or use a distro package instead.
 
 ### Windows
 

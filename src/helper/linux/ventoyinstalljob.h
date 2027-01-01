@@ -4,6 +4,7 @@
  *
  * Based on Fedora Media Writer by the Fedora Project
  *
+ *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
  * as published by the Free Software Foundation; either version 2
@@ -22,43 +23,6 @@
 #ifndef VENTOYINSTALLJOB_H
 #define VENTOYINSTALLJOB_H
 
-#include "job.h"
-
-#include <QProcess>
-#include <QTemporaryDir>
-
-/*
- * VentoyInstallJob — installs Ventoy to a USB drive
- *
- * Ventoy is an open-source tool that creates a bootable USB drive
- * where you just drop ISO files onto a partition. This job:
- *   1. Downloads the latest Ventoy release from GitHub
- *   2. Extracts it to a temp directory
- *   3. Runs Ventoy2Disk.sh to install the bootloader
- *   4. Optionally copies the target ISO to the Ventoy data partition
- *
- * Usage: helper ventoy-install <device-identifier> [<image-path>]
- *
- * Ventoy project: https://github.com/ventoy/Ventoy
- */
-
-class VentoyInstallJob : public Job
-{
-    Q_OBJECT
-public:
-    explicit VentoyInstallJob(const QString &where, bool useGpt = true);
-    VentoyInstallJob(const QString &what, const QString &where, bool useGpt = true);
-
-public slots:
-    void work() override;
-
-private:
-    QString m_isoPath;                          // optional ISO to copy after install
-    bool m_useGpt;                              // true = GPT (UEFI), false = MBR (BIOS)
-    QTemporaryDir *m_tempDir{nullptr};          // holds extracted Ventoy files
-
-    static const QString VENTOY_URL;
-    static const QString VENTOY_VERSION;
-};
+int runVentoyJob(const char *isoPath, const char *where, bool useGpt);
 
 #endif // VENTOYINSTALLJOB_H

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/acreetionos/MediaWriter">
+    <file alias="metadata.json">../app/data/assets/metadata.json</file>
+    <file alias="releases.json">../app/data/assets/releases.json</file>
+    <file alias="logo.png">../Images/Logo_Transparent.png</file>
+  </gresource>
+</gresources>

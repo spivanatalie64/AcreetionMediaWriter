@@ -7,8 +7,10 @@ Fork of Fedora Media Writer, rebranded for AcreetionOS. Hosted at:
 - `origin` — GitHub (spivanatalie64/AcreetionMediaWriter)
 - `upstream` — FedoraQt/MediaWriter (original)
 
-## Build system
-- CMake >= 3.17, C++17, Qt 6.6.0+
+## Stack
+- **Linux**: native GTK frontend in `src/gtk/` (GTK3 default, GTK4 via `-DMW_GTK4=ON`),
+  GLib/GIO helper in `src/helper/linux/` (no Qt). Deps: gtk3, libsoup3, json-glib, xz.
+- **Windows/macOS**: Qt 6 frontend in `src/app/` + platform helpers.
 - Build: `cmake -B build && cmake --build build`
 
 ## Arch Linux packaging

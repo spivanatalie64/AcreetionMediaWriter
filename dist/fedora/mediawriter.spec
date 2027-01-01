@@ -11,15 +11,19 @@ Obsoletes:      liveusb-creator <= 3.95.4-2
 
 BuildRequires:  gcc-c++
 BuildRequires:  gettext
+BuildRequires:  python3
 BuildRequires:  cmake
 BuildRequires:  make
 BuildRequires:  libappstream-glib
-BuildRequires:  qt6-qtbase-devel
-BuildRequires:  qt6-qtdeclarative-devel
+BuildRequires:  pkgconf-pkg-config
+BuildRequires:  gtk3-devel
+BuildRequires:  libsoup3-devel
+BuildRequires:  json-glib-devel
 BuildRequires:  xz-devel
 
-Requires:       qt6-qtsvg
-Requires:       qt6-qtdeclarative
+Requires:       gtk3
+Requires:       libsoup3
+Requires:       json-glib
 
 %if !0%{?flatpak}
 Requires:       polkit
